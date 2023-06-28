@@ -104,6 +104,7 @@ MESON_GEN_NINJA := \
 	-Dandroid-libbacktrace=disabled                                              \
 	-Dperfetto=$(if $(filter true,$(BOARD_MESA3D_PERFETTO)),true,false)          \
 	-Dandroid-libperfetto=$(if $(filter true,$(BOARD_MESA3D_PERFETTO)),enabled,disabled) \
+	-Dxmlconfig=enabled															 \
 	$(BOARD_MESA3D_MESON_ARGS)                                                   \
 
 MESON_BUILD := PATH=~/.cargo/bin:$(AOSP_ABSOLUTE_PATH)/prebuilts/mesa-build-dep/bin:/usr/bin:/bin:/sbin:$$PATH ninja -C $(MESON_OUT_DIR)/build
