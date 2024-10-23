@@ -157,11 +157,15 @@ endif
 
 #-------------------------------------------------------------------------------
 
+MESA3D_LIBS :=
+
 # $1: name
 # $2: subdir
 # $3: source prebuilt
 # $4: export headers
 define mesa3d-lib
+MESA3D_LIBS += $1
+
 include $(CLEAR_VARS)
 LOCAL_MODULE_CLASS := SHARED_LIBRARIES
 LOCAL_MODULE := $1
@@ -218,6 +222,12 @@ ifneq ($(filter true, $(BOARD_MESA3D_PERFETTO)),)
 # Module 'libgpudataproducer', produces '/vendor/lib{64}/libgpudataproducer.so'
 $(eval $(call mesa3d-lib,libgpudataproducer,,MESA3D_LIBGPUDATAPRODUCER_BIN))
 endif
+
+include $(CLEAR_VARS)
+LOCAL_MODULE := mesa3d
+LOCAL_MODULE_TAGS := optional
+LOCAL_REQUIRED_MODULES := $(MESA3D_LIBS)
+include $(BUILD_PHONY_PACKAGE)
 
 #-------------------------------------------------------------------------------
 
