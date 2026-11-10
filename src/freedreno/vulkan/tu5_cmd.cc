@@ -1628,7 +1628,7 @@ tu5_dispatch(struct tu_cmd_buffer *cmd, const uint32_t *blocks,
       tu5_emit_shader(cs, v, so.iova);
 
    /* the compute shaders have a base of their own */
-   OUT_PKT4(cs, REG_A5XX_TPL1_TP_CS_BORDER_COLOR_BASE_ADDR_LO, 2);
+   OUT_PKT4(cs, REG_A5XX_TPL1_CS_BORDER_COLOR_BASE, 2);
    tu_cs_emit_qw(cs, global_iova(cmd, bcolor_builtin));
 
    tu5_emit_immediates(cs, v);
@@ -6424,7 +6424,7 @@ tu5_draw_state(struct tu_cmd_buffer *cmd, struct tu_cs *cs, bool indexed)
       OUT_RING(gcs, cmd->state.last_vs_params.first_instance);
 
       /* see tu5_pack_border_color() */
-      OUT_PKT4(gcs, REG_A5XX_TPL1_TP_BORDER_COLOR_BASE_ADDR, 2);
+      OUT_PKT4(gcs, REG_A5XX_TPL1_GFX_BORDER_COLOR_BASE, 2);
       tu_cs_emit_qw(gcs, global_iova(cmd, bcolor_builtin));
 
       OUT_PKT4(gcs, REG_A5XX_TPL1_CS_TEX_COUNT, 1);
