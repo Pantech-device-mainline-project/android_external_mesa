@@ -3077,6 +3077,22 @@ emit_intrinsic(struct ir3_context *ctx, nir_intrinsic_instr *intr)
             create_sysval_input(ctx, SYSTEM_VALUE_SAMPLE_MASK_IN, 0x1);
       }
       dst[0] = ctx->samp_mask_in;
+
+      /* a5xx gives the coverage of the pixel to the invocations of each
+       * sample too: keep the bit of the sample, as the blob does
+       */
+      if (ctx->compiler->gen == 5 &&
+          (ctx->so->key.sample_shading || ctx->s->info.fs.uses_sample_shading)) {
+         if (!ctx->samp_id) {
+            ctx->samp_id = create_sysval_input(ctx, SYSTEM_VALUE_SAMPLE_ID, 0x1);
+            ctx->samp_id->dsts[0]->flags |= IR3_REG_HALF;
+         }
+         struct ir3_instruction *id =
+            ir3_COV(b, ctx->samp_id, TYPE_U16, TYPE_U32);
+         struct ir3_instruction *bit =
+            ir3_SHL_B(b, create_immed(b, 1), 0, id, 0);
+         dst[0] = ir3_AND_B(b, ctx->samp_mask_in, 0, bit, 0);
+      }
       break;
    case nir_intrinsic_load_user_clip_plane:
       idx = nir_intrinsic_ucp_id(intr);
