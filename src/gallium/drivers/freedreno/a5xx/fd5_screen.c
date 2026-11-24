@@ -128,6 +128,7 @@ fd5_screen_init(struct pipe_screen *pscreen)
    pscreen->is_format_supported = fd5_screen_is_format_supported;
 
    screen->layout_resource = fd5_layout_resource;
+   fd5_resource_screen_init(pscreen);
    if (FD_DBG(TTILE))
       screen->tile_mode = fd5_tile_mode;
 
