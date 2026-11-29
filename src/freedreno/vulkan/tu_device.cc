@@ -2078,6 +2078,12 @@ static const struct vk_pipeline_cache_object_ops *const cache_import_ops[] = {
  * scope in our nir_opt_acquire_release_barriers() call.  See
  * https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/33504#note_2807879
  */
+/* The device memory the process allocated, which VK_EXT_memory_budget
+ * reports for it: of all its instances and devices
+ * (dEQP-VK.info.device_memory_budget_multi_instance)
+ */
+static uint64_t tu_heap_used;
+
 static const VkQueueFamilyProperties tu_gfx_queue_family_properties = {
    .queueFlags =
       VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT,
@@ -2599,7 +2605,7 @@ static inline VkDeviceSize
 tu_get_budget_memory(struct tu_physical_device *physical_device)
 {
    uint64_t heap_size = physical_device->heap.size;
-   uint64_t heap_used = p_atomic_read(&physical_device->heap.used);
+   uint64_t heap_used = p_atomic_read(&tu_heap_used);
 
    /*
     * Let's not incite the app to starve the system: report at most 90% of
@@ -2637,7 +2643,7 @@ tu_GetPhysicalDeviceMemoryProperties2(VkPhysicalDevice pdev,
       case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT: {
          VkPhysicalDeviceMemoryBudgetPropertiesEXT *memory_budget_props =
             (VkPhysicalDeviceMemoryBudgetPropertiesEXT *) ext;
-         memory_budget_props->heapUsage[0] = physical_device->heap.used;
+         memory_budget_props->heapUsage[0] = p_atomic_read(&tu_heap_used);
          memory_budget_props->heapBudget[0] = tu_get_budget_memory(physical_device);
 
          /* The heapBudget and heapUsage values must be zero for array elements
@@ -4028,9 +4034,9 @@ static VkResult
 tu_add_to_heap(struct tu_device *dev, struct tu_bo *bo)
 {
    struct tu_memory_heap *mem_heap = &dev->physical_device->heap;
-   uint64_t mem_heap_used = p_atomic_add_return(&mem_heap->used, bo->size);
+   uint64_t mem_heap_used = p_atomic_add_return(&tu_heap_used, bo->size);
    if (mem_heap_used > mem_heap->size) {
-      p_atomic_add(&mem_heap->used, -bo->size);
+      p_atomic_add(&tu_heap_used, -bo->size);
       tu_bo_finish(dev, bo);
       return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
                        "Out of heap memory");
@@ -4122,7 +4128,7 @@ _tu_destroy_memory(struct tu_device *device,
                   struct tu_device_memory *mem)
 {
    if (mem->bo) {
-      p_atomic_add(&device->physical_device->heap.used, -mem->bo->size);
+      p_atomic_add(&tu_heap_used, -mem->bo->size);
       tu_bo_finish(device, mem->bo);
    }
 
@@ -4191,7 +4197,7 @@ tu_AllocateMemory(VkDevice _device,
    assert(pAllocateInfo->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
 
    struct tu_memory_heap *mem_heap = &device->physical_device->heap;
-   uint64_t mem_heap_used = p_atomic_read(&mem_heap->used);
+   uint64_t mem_heap_used = p_atomic_read(&tu_heap_used);
    if (mem_heap_used > mem_heap->size)
       return vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
 
