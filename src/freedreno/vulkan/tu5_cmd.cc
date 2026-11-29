@@ -3420,6 +3420,13 @@ tu5_no_sample_count(struct tu_cs *cs)
    OUT_RING(cs, 0x1);
 }
 
+static void
+tu5_sample_count(struct tu_cs *cs)
+{
+   OUT_PKT4(cs, REG_A5XX_RB_SAMPLE_COUNT_CONTROL, 1);
+   OUT_RING(cs, A5XX_RB_SAMPLE_COUNT_CONTROL_COPY);
+}
+
 /* What comes before and after drawing straight into the images */
 static void
 tu5_sysmem_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t width,
@@ -4087,6 +4094,12 @@ tu5_resolve_sysmem(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
    if (!layer_mask)
       layer_mask = BITFIELD_MASK(layers);
 
+   /* no draw for the occlusion queries: no sample counting in it, the
+    * samples of the draws counted again after it
+    * (dEQP-VK.query_pool.discard.*.precise.alpha_to_coverage*, which resolve)
+    */
+   tu5_no_sample_count(cs);
+
    enum pipe_format src_format = vk_format_to_pipe_format(src_view->vk.format);
    enum pipe_format dst_format = vk_format_to_pipe_format(dst_view->vk.format);
 
@@ -4131,6 +4144,7 @@ tu5_resolve_sysmem(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
          }
       }
 
+      tu5_sample_count(cs);
       return;
    }
 
@@ -4149,6 +4163,7 @@ tu5_resolve_sysmem(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
                     rect->offset.y + rect->extent.height, false, 0,
                     tu5_resolve_fs(src_format, src.samples));
    }
+   tu5_sample_count(cs);
 }
 
 /* Buffers are copied as rows of bytes, each from the 64 bytes before it */
