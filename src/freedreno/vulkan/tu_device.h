@@ -358,6 +358,8 @@ struct tu_device
     * formats with alpha in the low bits begin, see TU5_TEX_FLAG_ALPHA_LOW
     */
    uint32_t a5xx_bcolor_alpha_low;
+   /* the same for A8, see TU5_TEX_FLAG_A8 */
+   uint32_t a5xx_bcolor_a8;
    /* Adreno 5xx, multiview: where in the global BO, after the border colors,
     * each view draws, for the secondary command buffers, which need not know
     * the framebuffer: for each view, the colour targets, then the depth and

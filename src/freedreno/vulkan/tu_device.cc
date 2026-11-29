@@ -3508,7 +3508,8 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
       device->a5xx_bcolor_alpha_low =
          TU_BORDER_COLOR_BUILTIN +
          (device->vk.enabled_features.customBorderColors ? TU_BORDER_COLOR_COUNT : 0);
-      global_size += TU_BORDER_COLOR_BUILTIN * sizeof(struct bcolor_entry);
+      device->a5xx_bcolor_a8 = device->a5xx_bcolor_alpha_low + TU_BORDER_COLOR_BUILTIN;
+      global_size += 2 * TU_BORDER_COLOR_BUILTIN * sizeof(struct bcolor_entry);
       global_size = align(global_size, 64);
       device->a5xx_view_bases_offset = global_size;
       global_size += TU5_VIEW_BASES * sizeof(uint64_t);
@@ -3600,6 +3601,10 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
             &global->bcolor_builtin[device->a5xx_bcolor_alpha_low + i],
             &border_color, vk_border_color_is_int((VkBorderColor) i),
             VK_FORMAT_R4G4B4A4_UNORM_PACK16);
+         tu5_pack_border_color_format(
+            &global->bcolor_builtin[device->a5xx_bcolor_a8 + i],
+            &border_color, vk_border_color_is_int((VkBorderColor) i),
+            VK_FORMAT_A8_UNORM_KHR);
       }
    }
 

@@ -38,6 +38,11 @@
  * those of device->a5xx_bcolor_alpha_low.
  */
 #define TU5_TEX_FLAG_ALPHA_LOW (1u << 0)
+/* A8: the built-in border colors with alpha first, which the hardware
+ * reads there, are those of device->a5xx_bcolor_a8
+ * (dEQP-VK.pipeline.monolithic.sampler.*.a8_unorm.*opaque_black*)
+ */
+#define TU5_TEX_FLAG_A8 (1u << 1)
 
 /* The descriptors of a combined image sampler with a conversion of a
  * multi-planar format, in slots of 16 dwords: the first plane, the sampler,

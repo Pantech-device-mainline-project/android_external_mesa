@@ -440,6 +440,8 @@ tu5_emit_textures(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
          const uint32_t *tdesc = tu5_descriptor(cmd, shader, &map->tex[pair - 1]);
          if (tdesc && (tdesc[TU5_TEX_FLAGS] & TU5_TEX_FLAG_ALPHA_LOW))
             bcolor += cmd->device->a5xx_bcolor_alpha_low;
+         else if (tdesc && (tdesc[TU5_TEX_FLAGS] & TU5_TEX_FLAG_A8))
+            bcolor += cmd->device->a5xx_bcolor_a8;
       } else if (bcolor < TU_BORDER_COLOR_BUILTIN) {
          const struct tu5_desc_ref *ref = &map->samp[i];
 
@@ -451,6 +453,8 @@ tu5_emit_textures(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
             const uint32_t *tdesc = tu5_descriptor(cmd, shader, tref);
             if (tdesc && (tdesc[TU5_TEX_FLAGS] & TU5_TEX_FLAG_ALPHA_LOW))
                bcolor += cmd->device->a5xx_bcolor_alpha_low;
+            else if (tdesc && (tdesc[TU5_TEX_FLAGS] & TU5_TEX_FLAG_A8))
+               bcolor += cmd->device->a5xx_bcolor_a8;
             break;
          }
       }
@@ -1458,6 +1462,8 @@ tu5_image_view_descriptor(uint32_t *descriptor, const struct tu_image *image,
    if (format == PIPE_FORMAT_A4B4G4R4_UNORM ||
        format == PIPE_FORMAT_A4R4G4B4_UNORM)
       descriptor[TU5_TEX_FLAGS] = TU5_TEX_FLAG_ALPHA_LOW;
+   if (format == PIPE_FORMAT_A8_UNORM)
+      descriptor[TU5_TEX_FLAGS] = TU5_TEX_FLAG_A8;
 
    uint32_t tex_swiz;
 
