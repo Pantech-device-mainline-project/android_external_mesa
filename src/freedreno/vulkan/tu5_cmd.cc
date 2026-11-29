@@ -5263,6 +5263,14 @@ tu5_emit_blend(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
    enum a3xx_rop_code rop = ROP_COPY;
    uint32_t mrt_blend = 0;
    unsigned nr = dyn->rs.rasterizer_discard_enable ? 0 : subpass->color_count;
+   /* up to the highest location of the attachments, which dynamic rendering
+    * may put past their count (dEQP-VK.renderpasses.dynamic_rendering.*.
+    * local_read.mapping_*_attachments_to_locs_from_*)
+    */
+   for (unsigned i = 0; nr && i < subpass->color_count; i++) {
+      if (dyn->cal.color_map[i] != MESA_VK_ATTACHMENT_UNUSED)
+         nr = MAX2(nr, dyn->cal.color_map[i] + 1u);
+   }
    /* dual source blending: the second source is the output of the second
     * render target
     */
