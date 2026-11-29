@@ -3390,6 +3390,17 @@ tu5_emit_load_clears(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
    }
 }
 
+/* The copies, blits, resolves and clears outside of render passes are no
+ * draws for the occlusion queries: no sample counting in them (bit 0, as for
+ * the clears of the attachments; dEQP-VK.query_pool.occlusion_query.{blit,resolve})
+ */
+static void
+tu5_no_sample_count(struct tu_cs *cs)
+{
+   OUT_PKT4(cs, REG_A5XX_RB_SAMPLE_COUNT_CONTROL, 1);
+   OUT_RING(cs, 0x1);
+}
+
 /* What comes before and after drawing straight into the images */
 static void
 tu5_sysmem_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t width,
@@ -3456,6 +3467,10 @@ tu5_sysmem_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
 {
    OUT_PKT7(cs, CP_SKIP_IB2_ENABLE_GLOBAL, 1);
    OUT_RING(cs, 0x0);
+
+   /* the samples of the draws counted again, see tu5_no_sample_count() */
+   OUT_PKT4(cs, REG_A5XX_RB_SAMPLE_COUNT_CONTROL, 1);
+   OUT_RING(cs, A5XX_RB_SAMPLE_COUNT_CONTROL_COPY);
 
    tu5_emit_lrz_flush(cmd, cs);
 
@@ -3529,6 +3544,7 @@ tu5_clear_image(struct tu_cmd_buffer *cmd, struct tu_image *image,
          VkRect2D rect = { { 0, 0 }, { width, height } };
 
          tu5_sysmem_begin(cmd, cs, width, height);
+         tu5_no_sample_count(cs);
          for (uint32_t layer = 0; layer < layers; layer++) {
             tu5_bind_target(cs, image, format, level,
                             range->baseArrayLayer + layer);
@@ -3598,6 +3614,7 @@ static void
 tu5_blit_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
 {
    tu5_sysmem_begin(cmd, cs, 16384, 16384);
+   tu5_no_sample_count(cs);
 }
 
 /* Texels are copied as unsigned integers of their size, for the bits to come
@@ -5054,6 +5071,16 @@ tu5_emit_rasterizer(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
       dyn->rs.polygon_mode == VK_POLYGON_MODE_LINE   ? PC_DRAW_LINES :
                                                        PC_DRAW_TRIANGLES;
    float psize_min = 1.0f, psize_max = 1.0f;
+
+   /* A subpass without attachments: the samples are those of the pipeline
+    * (dEQP-VK.query_pool.occlusion_query.no_attachments_multisample)
+    */
+   const struct tu_subpass *subpass = cmd->state.subpass;
+   bool attachments = subpass->depth_stencil_attachment.attachment != VK_ATTACHMENT_UNUSED;
+   for (unsigned i = 0; i < subpass->color_count; i++)
+      attachments |= subpass->color_attachments[i].attachment != VK_ATTACHMENT_UNUSED;
+   if (!attachments && dyn->ms.rasterization_samples > VK_SAMPLE_COUNT_1_BIT)
+      tu5_emit_msaa(cs, dyn->ms.rasterization_samples);
 
    if (vs->writes_psize) {
       psize_min = 1.0f;
