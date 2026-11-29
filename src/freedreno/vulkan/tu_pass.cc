@@ -1578,8 +1578,11 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
          subpass->input_attachments[0].attachment = att_idx;
          subpass->depth_stencil_attachment.attachment = att_idx;
 
-         subpass->depth_used = (bool) info->pDepthAttachment;
-         subpass->stencil_used = (bool) info->pStencilAttachment;
+         /* an attachment without a view is none */
+         subpass->depth_used = info->pDepthAttachment &&
+                               info->pDepthAttachment->imageView != VK_NULL_HANDLE;
+         subpass->stencil_used = info->pStencilAttachment &&
+                                 info->pStencilAttachment->imageView != VK_NULL_HANDLE;
 
          bool att_is_msrtss = false;
          VkAttachmentLoadOp load_op =

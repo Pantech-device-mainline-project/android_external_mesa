@@ -5160,10 +5160,17 @@ tu5_emit_depth_stencil(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
 {
    const struct vk_dynamic_graphics_state *dyn =
       &cmd->vk.dynamic_graphics_state;
-   bool has_zs = cmd->state.subpass->depth_stencil_attachment.attachment !=
-                 VK_ATTACHMENT_UNUSED;
-   bool depth_test = has_zs && dyn->ds.depth.test_enable;
-   bool stencil_test = has_zs && dyn->ds.stencil.test_enable;
+   const struct tu_subpass *subpass = cmd->state.subpass;
+   uint32_t zs = subpass->depth_stencil_attachment.attachment;
+   bool has_zs = zs != VK_ATTACHMENT_UNUSED;
+   bool depth_test = has_zs && dyn->ds.depth.test_enable && subpass->depth_used;
+   /* no stencil test without stencil: an attachment of a format without
+    * it, or none for it in dynamic rendering
+    * (dEQP-VK.pipeline.monolithic.stencil.no_stencil_att.*)
+    */
+   bool stencil_test = has_zs && dyn->ds.stencil.test_enable &&
+                       subpass->stencil_used &&
+                       vk_format_has_stencil(cmd->state.pass->attachments[zs].format);
    /* the depth and stencil tests after the shader, when it decides which
     * samples are covered (the sample mask it writes included), unless it
     * asks for them before
