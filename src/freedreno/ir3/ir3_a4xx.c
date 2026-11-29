@@ -430,7 +430,8 @@ static void
 a5xx_global_addr(struct ir3_context *ctx, nir_intrinsic_instr *intr,
                  unsigned addr_src_idx, int off_src_idx,
                  struct ir3_instruction **out_lo,
-                 struct ir3_instruction **out_hi, int32_t *out_imm)
+                 struct ir3_instruction **out_hi, int32_t *out_imm,
+                 int32_t max_imm)
 {
    struct ir3_builder *b = &ctx->build;
    nir_src *addr_src = &intr->src[addr_src_idx];
@@ -477,7 +478,8 @@ a5xx_global_addr(struct ir3_context *ctx, nir_intrinsic_instr *intr,
       }
    }
 
-   if (const_off >= -4096 && const_off <= 4095) {
+   /* the immediate offset of ldg/stg, of 13 bits */
+   if (const_off >= -(max_imm + 1) && const_off <= max_imm) {
       *out_imm = (int32_t)const_off;
    } else {
       a5xx_add_u64_const(b, &lo, &hi, (uint64_t)const_off);
@@ -507,7 +509,12 @@ emit_intrinsic_load_global(struct ir3_context *ctx, nir_intrinsic_instr *intr,
    int off_src_idx =
       intr->intrinsic == nir_intrinsic_load_global_offset ? 1 : -1;
 
-   a5xx_global_addr(ctx, intr, 0, off_src_idx, &lo, &hi, &imm);
+   /* Found by trying: ldg of one component read another address with an
+    * immediate offset past 255 bytes, those of more did not
+    * (dEQP-VK.ssbo.phys.layout.random.scalar.30)
+    */
+   a5xx_global_addr(ctx, intr, 0, off_src_idx, &lo, &hi, &imm,
+                    intr->num_components > 1 ? 4095 : 255);
 
    struct ir3_instruction *addr = a5xx_pack_global_addr(ctx, lo, hi);
    struct ir3_instruction *load =
@@ -532,7 +539,7 @@ emit_intrinsic_store_global(struct ir3_context *ctx, nir_intrinsic_instr *intr)
    int off_src_idx =
       intr->intrinsic == nir_intrinsic_store_global_offset ? 2 : -1;
 
-   a5xx_global_addr(ctx, intr, 1, off_src_idx, &lo, &hi, &imm);
+   a5xx_global_addr(ctx, intr, 1, off_src_idx, &lo, &hi, &imm, 4095);
 
    unsigned elem_bytes = intr->src[0].ssa->bit_size / 8;
    unsigned wrmask = nir_intrinsic_write_mask(intr);
@@ -581,7 +588,7 @@ emit_intrinsic_atomic_global(struct ir3_context *ctx, nir_intrinsic_instr *intr)
 
    struct ir3_instruction *lo, *hi;
    int32_t imm = 0;
-   a5xx_global_addr(ctx, intr, 0, -1, &lo, &hi, &imm);
+   a5xx_global_addr(ctx, intr, 0, -1, &lo, &hi, &imm, 4095);
    if (imm)
       lo = ir3_ADD_U(b, lo, 0, create_immed(b, imm), 0);
 
