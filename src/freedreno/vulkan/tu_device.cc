@@ -1528,9 +1528,12 @@ tu_get_properties(struct tu_physical_device *pdevice,
    props->maxTexelBufferElements = pdevice->enable_texel_buffer_emulation
                                       ? TU_D3D12_MAX_TEXEL_BUFFER_ELEMENTS
                                       : pdevice->info->props.max_texel_buffer_range_elements;
-   /* a5xx has no props of a6xx in its device info */
+   /* a5xx: as the stock driver, 65536: the images of the storage texel
+    * buffers are not written past it, the coordinates being of 16 bits
+    * (dEQP-VK.image.atomic_operations.indexing.storage_texel_buffer_atomic_32bit_index)
+    */
    if (pdevice->info->chip == 5)
-      props->maxTexelBufferElements = 1 << 27;
+      props->maxTexelBufferElements = 1 << 16;
    props->maxUniformBufferRange = MAX_UNIFORM_BUFFER_RANGE;
    props->maxStorageBufferRange =
       pdevice->enable_ssbo_emulation

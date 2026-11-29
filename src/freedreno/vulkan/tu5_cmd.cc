@@ -1609,14 +1609,18 @@ tu5_buffer_view_descriptor(uint32_t *descriptor, enum pipe_format format,
    descriptor[4] = (uint32_t)iova;
    descriptor[5] = (uint32_t)(iova >> 32);
 
+   /* the elements in 16 bits each, as the Gallium driver has the bytes of
+    * its storage buffers (dEQP-VK.image.atomic_operations.indexing.
+    * storage_texel_buffer_atomic_32bit_index, of 131072)
+    */
    descriptor[6] = A5XX_SSBO_1_0_FMT(fd5_pipe2tex(tu5_storage_format(format))) |
-                   A5XX_SSBO_1_0_WIDTH(elements & 0x7fff);
-   descriptor[7] = A5XX_SSBO_1_1_HEIGHT(elements >> 15);
+                   A5XX_SSBO_1_0_WIDTH(elements & 0xffff);
+   descriptor[7] = A5XX_SSBO_1_1_HEIGHT(elements >> 16);
    /* with the format itself, for the stores of no format, which STIB writes
     * right: see tu5_emit_images()
     */
    descriptor[11] = A5XX_SSBO_1_0_FMT(fd5_pipe2tex(format)) |
-                    A5XX_SSBO_1_0_WIDTH(elements & 0x7fff);
+                    A5XX_SSBO_1_0_WIDTH(elements & 0xffff);
    descriptor[8] = cpp;
    /* for the size, which the shader divides by the bytes of a texel */
    descriptor[9] = ffs(cpp) - 1;
