@@ -366,6 +366,10 @@ struct tu_device
     * the stencil buffers (TU5_VIEW_BASES). See tu5_bind_view().
     */
    uint32_t a5xx_view_bases_offset;
+   /* Adreno 5xx: zeros, as many as a stage has constants, see
+    * tu5_emit_user_consts()
+    */
+   uint32_t a5xx_zeros_offset;
    struct tu6_global *global_bo_map;
 
    struct tu_bo *null_accel_struct_bo;

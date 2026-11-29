@@ -320,6 +320,21 @@ tu5_ubo_address(struct tu_cmd_buffer *cmd, const struct tu_shader *shader,
    return desc[0] | ((uint64_t)(desc[1] & 0x1ffff) << 32);
 }
 
+/* The size in bytes of a uniform buffer, ~0 when not known (one read as a
+ * storage buffer)
+ */
+static uint32_t
+tu5_ubo_size(struct tu_cmd_buffer *cmd, const struct tu_shader *shader,
+             const struct tu5_desc_ref *ref)
+{
+   const uint32_t *desc = tu5_descriptor(cmd, shader, ref);
+
+   if (!desc || ref->storage)
+      return ~0u;
+   /* see write_ubo_descriptor_addr(): in vec4 */
+   return (desc[1] >> A6XX_UBO_1_SIZE__SHIFT) * 16;
+}
+
 /* The sampler and the texture states of a stage are read by the hardware
  * from tables in memory, which TPL1_xS_TEX_SAMP and TPL1_xS_TEX_CONST point
  * to, a sampler taking 4 dwords and a texture 16: so there can be more than
@@ -767,12 +782,14 @@ tu5_emit_user_consts(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
          continue;
 
       uint64_t va;
+      uint32_t ubo_size = ~0u;
 
       if ((int)range->ubo.block == const_state->consts_ubo.idx) {
          /* the constant data of the shader, which follows its instructions */
          va = shader->binary_iova + v->info.constant_data_offset;
       } else if (range->ubo.block < map->count[TU5_DESC_UBO]) {
          va = tu5_ubo_address(cmd, shader, &map->ubo[range->ubo.block]);
+         ubo_size = tu5_ubo_size(cmd, shader, &map->ubo[range->ubo.block]);
       } else {
          continue;
       }
@@ -780,6 +797,32 @@ tu5_emit_user_consts(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
       if (!va)
          continue;
       va += range->start;
+
+      /* Not past the end of the buffer: zeros there, as robustBufferAccess
+       * has it, rather than what follows it in memory
+       * (dEQP-VK.robustness.buffer_access.*.out_of_alloc.oob_uniform_read)
+       */
+      uint32_t in_buffer = ubo_size == ~0u ? size
+                         : ubo_size > range->start ? MIN2(size, ubo_size - range->start) : 0;
+      /* in the units the constants are loaded in (const_upload_unit vec4):
+       * the zeros of a part of one were not read
+       */
+      in_buffer = MIN2(align(in_buffer, cmd->device->compiler->const_upload_unit * 16), size);
+      if (in_buffer < size) {
+         uint32_t zero_size = MIN2(size - in_buffer, TU5_ZEROS_SIZE);
+         uint64_t zeros = cmd->device->global_bo->iova + cmd->device->a5xx_zeros_offset;
+
+         OUT_PKT7(cs, CP_LOAD_STATE4, 3);
+         OUT_RING(cs, CP_LOAD_STATE4_0_DST_OFF((offset + in_buffer) / 16) |
+                         CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
+                         CP_LOAD_STATE4_0_STATE_BLOCK(tu5_stage2shadersb(v->type)) |
+                         CP_LOAD_STATE4_0_NUM_UNIT(zero_size / 16));
+         OUT_RING(cs, CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS) | (uint32_t)zeros);
+         OUT_RING(cs, (uint32_t)(zeros >> 32));
+         size = in_buffer;
+         if (!size)
+            continue;
+      }
 
       OUT_PKT7(cs, CP_LOAD_STATE4, 3);
       OUT_RING(cs, CP_LOAD_STATE4_0_DST_OFF(offset / 16) |

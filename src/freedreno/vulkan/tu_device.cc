@@ -3513,6 +3513,9 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
       global_size = align(global_size, 64);
       device->a5xx_view_bases_offset = global_size;
       global_size += TU5_VIEW_BASES * sizeof(uint64_t);
+      global_size = align(global_size, 64);
+      device->a5xx_zeros_offset = global_size;
+      global_size += TU5_ZEROS_SIZE;
    }
 
    tu_bo_suballocator_init(
@@ -3563,6 +3566,8 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
 
    global = (struct tu6_global *)device->global_bo->map;
    device->global_bo_map = global;
+   if (tu_is_a5xx(device))
+      memset((char *)global + device->a5xx_zeros_offset, 0, TU5_ZEROS_SIZE);
    tu_init_clear_blit_shaders(device);
 
    if (device->vk.enabled_features.accelerationStructure &&

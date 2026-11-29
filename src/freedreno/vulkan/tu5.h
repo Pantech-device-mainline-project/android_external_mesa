@@ -32,6 +32,9 @@
  */
 #define TU5_MAX_TABLE_LAYERS 16
 
+/* the bytes of zeros of tu_device::a5xx_zeros_offset: 512 vec4 */
+#define TU5_ZEROS_SIZE (512 * 16)
+
 #define TU5_TEX_FLAGS 15
 /* A 4444 format with alpha in the low bits: the built-in border colors, of
  * which the packed 16-bit ones are decoded as texels of the format, are
