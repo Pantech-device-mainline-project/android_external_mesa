@@ -2638,6 +2638,16 @@ tu5_image_surf_3d(const struct tu_image *image, enum pipe_format format,
    return surf;
 }
 
+/* The plane of a multi-planar image a view of one of its planes is of, as
+ * an attachment (dEQP-VK.ycbcr.render_attachment.*)
+ */
+static unsigned
+tu5_view_plane(const struct tu_image_view *iview)
+{
+   return tu6_plane_index(iview->image->vk.format,
+                          (VkImageAspectFlags)iview->vk.aspects);
+}
+
 static struct tu5_surf
 tu5_image_surf(const struct tu_image *image, unsigned plane,
                enum pipe_format format, uint32_t level, uint32_t layer)
@@ -2927,7 +2937,7 @@ tu5_emit_mrt(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t layer)
          } else {
             const struct tu_image_view *iview = cmd->state.attachments[a];
 
-            surf = tu5_image_surf(iview->image, 0,
+            surf = tu5_image_surf(iview->image, tu5_view_plane(iview),
                                   vk_format_to_pipe_format(iview->vk.format),
                                   iview->vk.base_mip_level,
                                   iview->vk.base_array_layer + layer);
@@ -4117,11 +4127,11 @@ tu5_resolve_sysmem(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
 
    u_foreach_bit (i, layer_mask) {
       struct tu5_surf src =
-         tu5_image_surf(src_view->image, 0, src_format,
+         tu5_image_surf(src_view->image, tu5_view_plane(src_view), src_format,
                         src_view->vk.base_mip_level,
                         src_view->vk.base_array_layer + i);
       struct tu5_surf dst =
-         tu5_image_surf(dst_view->image, 0, dst_format,
+         tu5_image_surf(dst_view->image, tu5_view_plane(dst_view), dst_format,
                         dst_view->vk.base_mip_level,
                         dst_view->vk.base_array_layer + i);
 
@@ -4296,7 +4306,7 @@ tu5_clear_attachments(struct tu_cmd_buffer *cmd, uint32_t attachment_count,
             } else if (layer || rebound) {
                if (rt >= 0) {
                   struct tu5_surf surf =
-                     tu5_image_surf(iview->image, 0, format,
+                     tu5_image_surf(iview->image, tu5_view_plane(iview), format,
                                     iview->vk.base_mip_level,
                                     iview->vk.base_array_layer + layer);
 
@@ -4319,7 +4329,7 @@ tu5_clear_attachments(struct tu_cmd_buffer *cmd, uint32_t attachment_count,
       } else if (rebound) {
          if (rt >= 0) {
             struct tu5_surf surf =
-               tu5_image_surf(iview->image, 0, format, iview->vk.base_mip_level,
+               tu5_image_surf(iview->image, tu5_view_plane(iview), format, iview->vk.base_mip_level,
                               iview->vk.base_array_layer);
 
             tu5_emit_mrt_surf(cs, rt, &surf);
@@ -4487,12 +4497,16 @@ tu5_gmem_blit(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t a,
    const struct tu_image *image = iview->image;
    struct tu5_surf gmem = tu5_gmem_surf(cmd, a, stencil);
    const bool zs = vk_format_is_depth_or_stencil(att->format);
-   const unsigned plane = (att->format == VK_FORMAT_D32_SFLOAT_S8_UINT && stencil) ? 1 : 0;
+   /* the separate stencil of D32S8, or the plane of a multi-planar image a
+    * view of the attachment is of (dEQP-VK.ycbcr.render_attachment.*)
+    */
+   const unsigned plane = (att->format == VK_FORMAT_D32_SFLOAT_S8_UINT && stencil) ? 1
+                          : tu5_view_plane(iview);
    const struct fdl_layout *layout = &image->layout[plane];
    uint32_t level = iview->vk.base_mip_level;
    uint32_t layer = iview->vk.base_array_layer;
-   uint64_t mem = image->iova + fdl_surface_offset(layout, level, layer);
-   uint64_t flag_mem = image->iova + fdl_ubwc_offset(layout, level, layer);
+   uint64_t mem = tu_image_plane_iova(image, plane) + fdl_surface_offset(layout, level, layer);
+   uint64_t flag_mem = tu_image_plane_iova(image, plane) + fdl_ubwc_offset(layout, level, layer);
    enum a5xx_blit_buf buf = BLIT_MRT0;
 
    if (!store) {
@@ -5629,7 +5643,7 @@ tu5_write_view_bases(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
 
          const struct tu_image_view *iview = cmd->state.attachments[a];
 
-         bases[i] = tu5_image_surf(iview->image, 0,
+         bases[i] = tu5_image_surf(iview->image, tu5_view_plane(iview),
                                    vk_format_to_pipe_format(iview->vk.format),
                                    iview->vk.base_mip_level,
                                    iview->vk.base_array_layer + view).iova;
