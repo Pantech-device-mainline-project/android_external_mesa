@@ -1171,6 +1171,7 @@ tu_get_features(struct tu_physical_device *pdevice,
       features->bresenhamLines = all.bresenhamLines;
       features->pipelineRobustness = all.pipelineRobustness;
       features->shaderFloatControls2 = all.shaderFloatControls2;
+      features->pushDescriptor = all.pushDescriptor;
 
 
       features->robustBufferAccess = true;
@@ -2094,6 +2095,18 @@ static const VkQueueFamilyProperties tu_gfx_sparse_queue_family_properties = {
    .minImageTransferGranularity = { 1, 1, 1 },
 };
 
+/* Adreno 5xx: a queue of transfers and dispatches besides the graphics one,
+ * which Vulkan 1.4 asks for without hostImageCopy
+ * (dEQP-VK.info.device_mandatory_features): a queue of the graphics ring as
+ * the other.
+ */
+static const VkQueueFamilyProperties tu5_transfer_queue_family_properties = {
+   .queueFlags = VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT,
+   .queueCount = 1,
+   .timestampValidBits = 48,
+   .minImageTransferGranularity = { 1, 1, 1 },
+};
+
 static const VkQueueFamilyProperties tu_sparse_queue_family_properties = {
    .queueFlags = VK_QUEUE_SPARSE_BINDING_BIT,
    .queueCount = 1,
@@ -2280,6 +2293,14 @@ tu_physical_device_init(struct tu_physical_device *device,
             &tu_gfx_sparse_queue_family_properties :
             &tu_gfx_queue_family_properties,
       };
+
+   if (device->info->chip == 5) {
+      device->queue_families[device->num_queue_families++] =
+         (struct tu_queue_family) {
+            .type = TU_QUEUE_GFX,
+            .properties = &tu5_transfer_queue_family_properties,
+         };
+   }
 
    if (device->has_sparse) {
       device->queue_families[device->num_queue_families++] =
