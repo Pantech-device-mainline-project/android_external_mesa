@@ -3046,28 +3046,37 @@ tu5_emit_zs(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t layer)
    }
 }
 
+/* The samples rasterized, and those of the targets */
 static void
-tu5_emit_msaa(struct tu_cs *cs, VkSampleCountFlagBits vk_samples)
+tu5_emit_msaa2(struct tu_cs *cs, VkSampleCountFlagBits vk_ras,
+               VkSampleCountFlagBits vk_samples)
 {
+   enum a3xx_msaa_samples ras = tu_msaa_samples(vk_ras);
    enum a3xx_msaa_samples samples = tu_msaa_samples(vk_samples);
 
    OUT_PKT4(cs, REG_A5XX_TPL1_TP_RAS_MSAA_CNTL, 2);
-   OUT_RING(cs, A5XX_TPL1_TP_RAS_MSAA_CNTL_SAMPLES(samples));
+   OUT_RING(cs, A5XX_TPL1_TP_RAS_MSAA_CNTL_SAMPLES(ras));
    OUT_RING(cs, A5XX_TPL1_TP_DEST_MSAA_CNTL_SAMPLES(samples) |
-                   COND(samples == MSAA_ONE,
+                   COND(ras == MSAA_ONE,
                         A5XX_TPL1_TP_DEST_MSAA_CNTL_MSAA_DISABLE));
 
    OUT_PKT4(cs, REG_A5XX_RB_RAS_MSAA_CNTL, 2);
-   OUT_RING(cs, A5XX_RB_RAS_MSAA_CNTL_SAMPLES(samples));
+   OUT_RING(cs, A5XX_RB_RAS_MSAA_CNTL_SAMPLES(ras));
    OUT_RING(cs, A5XX_RB_DEST_MSAA_CNTL_SAMPLES(samples) |
-                   COND(samples == MSAA_ONE,
+                   COND(ras == MSAA_ONE,
                         A5XX_RB_DEST_MSAA_CNTL_MSAA_DISABLE));
 
    OUT_PKT4(cs, REG_A5XX_GRAS_SC_RAS_MSAA_CNTL, 2);
-   OUT_RING(cs, A5XX_GRAS_SC_RAS_MSAA_CNTL_SAMPLES(samples));
+   OUT_RING(cs, A5XX_GRAS_SC_RAS_MSAA_CNTL_SAMPLES(ras));
    OUT_RING(cs, A5XX_GRAS_SC_DEST_MSAA_CNTL_SAMPLES(samples) |
-                   COND(samples == MSAA_ONE,
+                   COND(ras == MSAA_ONE,
                         A5XX_GRAS_SC_DEST_MSAA_CNTL_MSAA_DISABLE));
+}
+
+static void
+tu5_emit_msaa(struct tu_cs *cs, VkSampleCountFlagBits vk_samples)
+{
+   tu5_emit_msaa2(cs, vk_samples, vk_samples);
 }
 
 /* A rectangle drawn with the internal shaders, for the clears and the blits.
@@ -5093,8 +5102,26 @@ tu5_emit_rasterizer(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
    bool attachments = subpass->depth_stencil_attachment.attachment != VK_ATTACHMENT_UNUSED;
    for (unsigned i = 0; i < subpass->color_count; i++)
       attachments |= subpass->color_attachments[i].attachment != VK_ATTACHMENT_UNUSED;
-   if (!attachments && dyn->ms.rasterization_samples > VK_SAMPLE_COUNT_1_BIT)
-      tu5_emit_msaa(cs, dyn->ms.rasterization_samples);
+   VkSampleCountFlagBits samples =
+      attachments ? (VkSampleCountFlagBits)MAX2(subpass->samples, 1)
+                  : MAX2(dyn->ms.rasterization_samples, VK_SAMPLE_COUNT_1_BIT);
+   /* Bresenham lines cover all the samples of the pixels they cover: drawn
+    * as of one sample (dEQP-VK.rasterization.primitives_multisample_*.
+    * no_stipple.bresenham_line*)
+    */
+   bool lines = dyn->rs.polygon_mode == VK_POLYGON_MODE_LINE;
+   switch (dyn->ia.primitive_topology) {
+   case VK_PRIMITIVE_TOPOLOGY_LINE_LIST:
+   case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP:
+   case VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY:
+   case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY:
+      lines = true;
+      break;
+   default:
+      break;
+   }
+   bool bresenham = lines && dyn->rs.line.mode == VK_LINE_RASTERIZATION_MODE_BRESENHAM_KHR;
+   tu5_emit_msaa2(cs, bresenham ? VK_SAMPLE_COUNT_1_BIT : samples, samples);
 
    if (vs->writes_psize) {
       psize_min = 1.0f;
