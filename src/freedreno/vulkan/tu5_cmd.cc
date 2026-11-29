@@ -4124,7 +4124,18 @@ tu5_resolve_sysmem(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
          enum pipe_format df = tu5_aspect_copy_format(dst_view->image, aspect,
                                                       &dst_plane, &dst_keep);
 
-         if (sf == PIPE_FORMAT_NONE || sf != df)
+         /* The stencil of D24S8, its high byte, into S8_UINT: read as the
+          * first component (dEQP-VK.renderpasses.renderpass2.
+          * depth_stencil_resolve.*.compatibility_*_testing_stencil)
+          */
+         static const unsigned char stencil_w[4] = {
+            PIPE_SWIZZLE_W, PIPE_SWIZZLE_W, PIPE_SWIZZLE_W, PIPE_SWIZZLE_W,
+         };
+         const bool stencil_to_s8 = aspect == VK_IMAGE_ASPECT_STENCIL_BIT &&
+                                    sf == PIPE_FORMAT_R8G8B8A8_UINT &&
+                                    df == PIPE_FORMAT_R8_UINT;
+
+         if (sf == PIPE_FORMAT_NONE || (sf != df && !stencil_to_s8))
             continue;
 
          u_foreach_bit (i, layer_mask) {
@@ -4132,6 +4143,8 @@ tu5_resolve_sysmem(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
                tu5_image_surf(src_view->image, src_plane, sf,
                               src_view->vk.base_mip_level,
                               src_view->vk.base_array_layer + i);
+            if (stencil_to_s8)
+               src.swiz = stencil_w;
             struct tu5_surf dst =
                tu5_image_surf(dst_view->image, dst_plane, df,
                               dst_view->vk.base_mip_level,
