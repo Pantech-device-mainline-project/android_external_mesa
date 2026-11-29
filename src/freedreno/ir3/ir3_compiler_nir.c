@@ -1349,7 +1349,12 @@ emit_intrinsic_ssbo_size(struct ir3_context *ctx, nir_intrinsic_instr *intr,
    struct ir3_instruction *ibo = ir3_ssbo_to_ibo(ctx, intr->src[0]);
    struct ir3_instruction *resinfo = ir3_RESINFO(b, ibo, 0);
    resinfo->cat6.iim_val = 1;
-   resinfo->cat6.d = ctx->compiler->gen >= 6 ? 1 : 2;
+   /* a5xx: the high 16 bits of the size are read back (in .y) as of 4
+    * dimensions only: those of 2 read them as 0, the storage buffers of 64 KB
+    * or more then of a size of the low ones
+    * (dEQP-VK.memory.map_placed.*.gpu_access.read_write, of 64 KB)
+    */
+   resinfo->cat6.d = ctx->compiler->gen >= 6 ? 1 : ctx->compiler->gen == 5 ? 4 : 2;
    resinfo->cat6.type = TYPE_U32;
    resinfo->cat6.typed = false;
    /* resinfo has no writemask and always writes out 3 components */
