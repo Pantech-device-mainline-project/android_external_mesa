@@ -3969,7 +3969,10 @@ tu5_copy_image(struct tu_cmd_buffer *cmd, struct tu_image *src_image,
    tu5_sysmem_end(cmd, cs);
 }
 
-/* TODO: depth and stencil, multisampled sources */
+/* Colour formats only: the depth and stencil formats have no
+ * VK_FORMAT_FEATURE_2_BLIT_DST_BIT, and multisampled sources cannot be
+ * blitted.
+ */
 void
 tu5_blit_image(struct tu_cmd_buffer *cmd, struct tu_image *src_image,
                struct tu_image *dst_image, const VkImageBlit2 *info,
@@ -4111,9 +4114,7 @@ tu5_resolve_image(struct tu_cmd_buffer *cmd, struct tu_image *src_image,
 }
 
 /* The resolve of an attachment into another at the end of a subpass, in the
- * draw stream of the render pass.
- *
- * TODO: depth and stencil
+ * draw stream of the render pass: depth and stencil take their first sample.
  */
 void
 tu5_resolve_sysmem(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
@@ -4957,8 +4958,8 @@ tu5_emit_subpass_begin(struct tu_cmd_buffer *cmd)
    OUT_RING(cs, 0x00000008);
 }
 
-/* TODO: tiled rendering through GMEM. Everything is drawn straight into the
- * attachments for now.
+/* A render pass: tile by tile in GMEM when tu5_use_gmem() chose it, else
+ * straight into the attachments in memory.
  */
 void
 tu5_cmd_render(struct tu_cmd_buffer *cmd)
