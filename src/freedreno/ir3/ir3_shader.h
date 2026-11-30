@@ -862,6 +862,11 @@ struct ir3_shader_variant {
    /* do we have one or more SSBO instructions: */
    bool has_ssbo;
 
+   /* whether it stores to or does atomics on buffers, images or global
+    * memory, through UCHE
+    */
+   bool writes_memory;
+
    /* Which bindless resources are used, for filling out sp_xs_config */
    bool bindless_tex;
    bool bindless_samp;
