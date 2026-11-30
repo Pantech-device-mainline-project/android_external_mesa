@@ -868,6 +868,11 @@ struct ir3_shader_variant {
    /* a5xx: whether the global atomics use ir3_shader_options::global_uav_slot */
    bool uses_global_uav;
 
+   /* whether it stores to or does atomics on buffers, images or global
+    * memory, through UCHE
+    */
+   bool writes_memory;
+
    /* Which bindless resources are used, for filling out sp_xs_config */
    bool bindless_tex;
    bool bindless_samp;

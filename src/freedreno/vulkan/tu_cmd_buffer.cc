@@ -4394,6 +4394,9 @@ tu_cmd_buffer_begin(struct tu_cmd_buffer *cmd_buffer,
    vk_command_buffer_begin(&cmd_buffer->vk, pBeginInfo);
 
    memset(&cmd_buffer->state, 0, sizeof(cmd_buffer->state));
+   /* Adreno 5xx: what ran before this command buffer is not known */
+   if (tu_is_a5xx(cmd_buffer->device))
+      cmd_buffer->state.a5xx_writes = true;
    vk_dynamic_graphics_state_init(&cmd_buffer->vk.dynamic_graphics_state);
    cmd_buffer->vk.dynamic_graphics_state.vi = &cmd_buffer->state.vi;
    cmd_buffer->vk.dynamic_graphics_state.ms.sample_locations = &cmd_buffer->state.sl;
@@ -6674,6 +6677,10 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
    } else {
       tu_cache_init(&cmd->state.cache);
    }
+
+   /* Adreno 5xx: what the shaders of the secondaries wrote is not known */
+   if (tu_is_a5xx(cmd->device))
+      cmd->state.a5xx_writes = true;
 }
 
 template <chip CHIP>
@@ -7162,6 +7169,7 @@ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
    tu_choose_gmem_layout(cmd);
    if (tu_is_a5xx(cmd->device)) {
       cmd->state.a5xx_gmem = tu5_use_gmem(cmd);
+      tu5_pass_begin_writes(cmd, false);
       cmd->state.a5xx_binning =
          cmd->state.a5xx_gmem && tu5_use_binning(cmd);
    }
@@ -7389,6 +7397,11 @@ tu_CmdBeginRendering(VkCommandBuffer commandBuffer,
    /* Adreno 5xx: the dynamic render passes are drawn in memory */
    cmd->state.a5xx_gmem = false;
    cmd->state.a5xx_binning = false;
+   /* a suspended or resumed pass is drawn with others: flush as before */
+   if (tu_is_a5xx(cmd->device))
+      tu5_pass_begin_writes(cmd, pRenderingInfo->flags &
+                                    (VK_RENDERING_RESUMING_BIT |
+                                     VK_RENDERING_SUSPENDING_BIT));
 
    cmd->state.renderpass_cache.pending_flush_bits =
       cmd->state.cache.pending_flush_bits;

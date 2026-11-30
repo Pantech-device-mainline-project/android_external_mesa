@@ -890,6 +890,13 @@ legalize_block(struct ir3_legalize_ctx *ctx, struct ir3_block *block)
           is_bindless_atomic(n->opc))
          ctx->so->has_ssbo = true;
 
+      /* a5xx: what tu5_sysmem_begin() flushes UCHE for */
+      if (ctx->compiler->gen == 5 &&
+          (n->opc == OPC_STGB || n->opc == OPC_STIB || n->opc == OPC_STG ||
+           n->opc == OPC_STG_A || is_global_a3xx_atomic(n->opc) ||
+           is_bindless_atomic(n->opc)))
+         ctx->so->writes_memory = true;
+
       if (ctx->early_input_release && is_input(n)) {
          last_input_needs_ss |= (n->opc == OPC_LDLV);
 

@@ -628,6 +628,14 @@ struct tu_cmd_state
     */
    const struct tu_shader *a5xx_vs, *a5xx_fs;
    unsigned a5xx_max_loc;
+   /* Whether shaders may have written through UCHE since its lines last went
+    * out to memory (CACHE_FLUSH_TS), which a fill, clear, copy or the
+    * targets of a render pass drawn over the same memory must come after;
+    * and whether that holds at the start of the render pass being
+    * recorded, whose begin is emitted at its end. See tu5_sysmem_begin().
+    */
+   bool a5xx_writes;
+   bool a5xx_pass_writes;
    /* The viewport the draws last wrote, see tu5_emit_viewport_scissor(): it
     * holds while a5xx_vs does
     */

@@ -66,6 +66,7 @@ void tu5_emit_mrt(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t layer);
 
 /* The attachments of the subpass that starts, in the draw stream */
 void tu5_emit_subpass_begin(struct tu_cmd_buffer *cmd);
+void tu5_pass_begin_writes(struct tu_cmd_buffer *cmd, bool force);
 
 /* The render pass: its draw stream, in system memory */
 void tu5_cmd_render(struct tu_cmd_buffer *cmd);

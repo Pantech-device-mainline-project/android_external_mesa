@@ -1452,6 +1452,7 @@ tu5_dispatch(struct tu_cmd_buffer *cmd, const uint32_t *blocks,
    /* What was written is to be seen by what comes after */
    tu5_event_write(cmd, cs, CACHE_FLUSH_TS, true);
    tu5_cache_flush(cs);
+   cmd->state.a5xx_writes = false;
 }
 
 /* The descriptor of an image view, for write_image_descriptor() */
@@ -3431,10 +3432,14 @@ tu5_sample_count(struct tu_cs *cs)
    OUT_RING(cs, A5XX_RB_SAMPLE_COUNT_CONTROL_COPY);
 }
 
-/* What comes before and after drawing straight into the images */
+/* What comes before and after drawing straight into the images.
+ *
+ * flush_writes: whether shaders may have written through UCHE since its
+ * lines last went out to memory, see tu_cmd_state::a5xx_writes.
+ */
 static void
-tu5_sysmem_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t width,
-                 uint32_t height)
+tu5_sysmem_begin_flush(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+                       uint32_t width, uint32_t height, bool flush_writes)
 {
    /* the program state of the draws is to be written out again */
    cmd->state.a5xx_vs = cmd->state.a5xx_fs = NULL;
@@ -3449,7 +3454,8 @@ tu5_sysmem_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t width,
     * (dEQP-VK.memory_model.*: a guard buffer or image cleared before each
     * draw or dispatch was seen with the ones of the one before).
     */
-   tu5_event_write(cmd, cs, CACHE_FLUSH_TS, true);
+   if (flush_writes)
+      tu5_event_write(cmd, cs, CACHE_FLUSH_TS, true);
    tu5_cache_flush(cs);
 
    tu5_emit_lrz_flush(cmd, cs);
@@ -3490,6 +3496,27 @@ tu5_sysmem_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t width,
 
    OUT_PKT7(cs, CP_SET_VISIBILITY_OVERRIDE, 1);
    OUT_RING(cs, 0x1);
+}
+
+/* Before a fill, clear or copy, emitted where it is recorded */
+static void
+tu5_sysmem_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t width,
+                 uint32_t height)
+{
+   tu5_sysmem_begin_flush(cmd, cs, width, height, cmd->state.a5xx_writes);
+   cmd->state.a5xx_writes = false;
+}
+
+/* At the begin of a render pass being recorded: whether the shaders wrote
+ * before it, for tu5_cmd_render() emitting its begin at the end, when the
+ * flag holds the writes of the draws of the pass too. These go out at the
+ * begin of the next.
+ */
+void
+tu5_pass_begin_writes(struct tu_cmd_buffer *cmd, bool force)
+{
+   cmd->state.a5xx_pass_writes |= cmd->state.a5xx_writes || force;
+   cmd->state.a5xx_writes = false;
 }
 
 static void
@@ -4885,7 +4912,7 @@ tu5_cmd_render_gmem(struct tu_cmd_buffer *cmd)
    tu5_set_render_mode(cs, BYPASS);
 
    /* the state after, as after the render passes in memory */
-   tu5_sysmem_begin(cmd, cs, fb->width, fb->height);
+   tu5_sysmem_begin_flush(cmd, cs, fb->width, fb->height, true);
 
    /* what the queries of the render pass end with */
    tu_cs_emit_call(cs, &cmd->draw_epilogue_cs);
@@ -4940,11 +4967,14 @@ tu5_cmd_render(struct tu_cmd_buffer *cmd)
    struct tu_cs *cs = &cmd->cs;
 
    if (cmd->state.a5xx_gmem) {
+      cmd->state.a5xx_pass_writes = false;
       tu5_cmd_render_gmem(cmd);
       return;
    }
 
-   tu5_sysmem_begin(cmd, cs, fb->width, fb->height);
+   tu5_sysmem_begin_flush(cmd, cs, fb->width, fb->height,
+                          cmd->state.a5xx_pass_writes);
+   cmd->state.a5xx_pass_writes = false;
    tu_cs_emit_call(cs, &cmd->draw_cs);
    /* what the queries of the render pass end with */
    tu_cs_emit_call(cs, &cmd->draw_epilogue_cs);
@@ -5584,6 +5614,11 @@ tu5_draw_state(struct tu_cmd_buffer *cmd, struct tu_cs *cs, bool indexed)
    const struct tu_shader *fs_shader = cmd->state.shaders[MESA_SHADER_FRAGMENT];
    const struct vk_dynamic_graphics_state *dyn =
       &cmd->vk.dynamic_graphics_state;
+
+   /* for the fills, clears, copies and render passes after it */
+   if ((vs_shader->variant && vs_shader->variant->writes_memory) ||
+       (fs_shader->variant && fs_shader->variant->writes_memory))
+      cmd->state.a5xx_writes = true;
    struct tu5_program prog = {
       .vs = vs_shader->variant,
       .fs = fs_shader->variant,
