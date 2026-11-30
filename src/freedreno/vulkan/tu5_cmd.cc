@@ -4668,11 +4668,16 @@ tu5_gmem_blit(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t a,
    const struct tu_image *image = iview->image;
    struct tu5_surf gmem = tu5_gmem_surf(cmd, a, stencil);
    const bool zs = vk_format_is_depth_or_stencil(att->format);
-   /* the separate stencil of D32S8, or the plane of a multi-planar image a
-    * view of the attachment is of (dEQP-VK.ycbcr.render_attachment.*)
+   /* The separate stencil of D32S8 and its depth, whatever aspect the view
+    * of the attachment has: both are used, the aspect of the view is
+    * ignored (dEQP-VK.renderpasses.*.ignore_ds_aspect.d32_sfloat_s8_uint.
+    * depth_attachment_stencil_aspect.* had the depth loaded from the
+    * stencil and stored there). Or the plane of a multi-planar image a view
+    * of the attachment is of (dEQP-VK.ycbcr.render_attachment.*).
     */
-   const unsigned plane = (att->format == VK_FORMAT_D32_SFLOAT_S8_UINT && stencil) ? 1
-                          : tu5_view_plane(iview);
+   const unsigned plane =
+      att->format == VK_FORMAT_D32_SFLOAT_S8_UINT ? (stencil ? 1 : 0)
+      : zs ? 0 : tu5_view_plane(iview);
    const struct fdl_layout *layout = &image->layout[plane];
    uint32_t level = iview->vk.base_mip_level;
    uint32_t layer = iview->vk.base_array_layer;
