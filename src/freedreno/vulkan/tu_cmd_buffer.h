@@ -636,6 +636,18 @@ struct tu_cmd_state
     */
    bool a5xx_writes;
    bool a5xx_pass_writes;
+   /* The colour attachments of the subpass, by their index, that are drawn
+    * into a copy without UBWC since the subpass reads them as input
+    * attachments too, where each copy is and its pitch; and whether a
+    * barrier came since, for what was drawn to be read. See
+    * tu5_feedback_begin().
+    */
+   uint8_t a5xx_fb_mask;
+   bool a5xx_fb_barrier;
+   /* a dynamic render pass: whether its attachments were looked at */
+   bool a5xx_fb_checked;
+   uint64_t a5xx_fb_iova[MAX_RTS];
+   uint32_t a5xx_fb_pitch[MAX_RTS];
    /* The viewport the draws last wrote, see tu5_emit_viewport_scissor(): it
     * holds while a5xx_vs does
     */

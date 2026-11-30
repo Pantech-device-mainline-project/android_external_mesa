@@ -821,7 +821,6 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
          !util_format_is_snorm(f) && !util_format_is_float(f) &&
          (image->vk.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
          !(image->vk.usage & (VK_IMAGE_USAGE_STORAGE_BIT |
-                              VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
                               VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT)) &&
          !(image->vk.create_flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) &&
          !image->vk.external_handle_types && !plane_layouts &&

@@ -2943,10 +2943,18 @@ tu5_emit_mrt(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t layer)
          } else {
             const struct tu_image_view *iview = cmd->state.attachments[a];
 
-            surf = tu5_image_surf(iview->image, tu5_view_plane(iview),
-                                  vk_format_to_pipe_format(iview->vk.format),
-                                  iview->vk.base_mip_level,
-                                  iview->vk.base_array_layer + layer);
+            if (cmd->state.a5xx_fb_mask & BITFIELD_BIT(i)) {
+               /* its copy without UBWC, see tu5_feedback_begin() */
+               surf = tu5_buffer_surf(
+                  vk_format_to_pipe_format(iview->vk.format),
+                  cmd->state.a5xx_fb_iova[i], iview->vk.extent.width,
+                  iview->vk.extent.height, cmd->state.a5xx_fb_pitch[i]);
+            } else {
+               surf = tu5_image_surf(iview->image, tu5_view_plane(iview),
+                                     vk_format_to_pipe_format(iview->vk.format),
+                                     iview->vk.base_mip_level,
+                                     iview->vk.base_array_layer + layer);
+            }
          }
 
          flags |= tu5_emit_mrt_surf(cs, r, &surf);
@@ -3608,6 +3616,9 @@ tu5_pass_begin_writes(struct tu_cmd_buffer *cmd, bool force)
 {
    cmd->state.a5xx_pass_writes |= cmd->state.a5xx_writes || force;
    cmd->state.a5xx_writes = false;
+   cmd->state.a5xx_fb_mask = 0;
+   cmd->state.a5xx_fb_barrier = false;
+   cmd->state.a5xx_fb_checked = false;
 }
 
 static void
@@ -5049,6 +5060,183 @@ tu5_emit_subpass_begin(struct tu_cmd_buffer *cmd)
    OUT_RING(cs, 0x00000008);
 }
 
+/* Render feedback with UBWC.
+ *
+ * A subpass may read a colour attachment it draws into as an input
+ * attachment too. The texture units read the texels of an image with UBWC
+ * from its flags and its tiles in memory, which the colour cache writes
+ * anew, compressed otherwise, as the draws go: a read between the two
+ * writes of a block has the flags of one and the texels of the other
+ * (dEQP-VK.renderpasses.*.multisample_resolve.*.max_attachments_*, the
+ * resolve attachments of the first subpass read and drawn into by the
+ * second: wrong at times).
+ *
+ * So such an attachment is drawn into a copy without UBWC for as long as
+ * the subpass lasts: copied there before the first draw that may read it,
+ * and back into the image at the end of the subpass, and at the barriers
+ * in it, for what was drawn to be read. The input attachment is the image,
+ * which nothing writes meanwhile. The copies are in a scratch BO of the
+ * device: one render pass is drawn at a time.
+ */
+static bool
+tu5_feedback_attachment(const struct tu_cmd_buffer *cmd, uint32_t i,
+                        bool dynamic_reads)
+{
+   const struct tu_subpass *subpass = cmd->state.subpass;
+   uint32_t a = subpass->color_attachments[i].attachment;
+
+   if (a == VK_ATTACHMENT_UNUSED)
+      return false;
+
+   const struct tu_image_view *iview = cmd->state.attachments[a];
+
+   if (!iview->image->layout[tu5_view_plane(iview)].ubwc ||
+       !(iview->image->vk.usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT))
+      return false;
+
+   /* a dynamic render pass: which attachment the shaders read is theirs to
+    * say (the locations and the input indices may change between the
+    * draws), any that may be one is taken
+    */
+   if (cmd->state.pass == &cmd->dynamic_pass)
+      return dynamic_reads;
+
+   for (uint32_t k = 0; k < subpass->input_count; k++) {
+      if (subpass->input_attachments[k].attachment == a)
+         return true;
+   }
+   return false;
+}
+
+/* The targets of the subpass again, after the rectangles of the copies */
+static void
+tu5_feedback_rebind(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+{
+   tu5_emit_zs(cmd, cs, 0);
+   tu5_emit_mrt(cmd, cs, 0);
+   tu5_emit_msaa(cs, cmd->state.subpass->samples);
+
+   OUT_PKT4(cs, REG_A5XX_RB_RENDER_CNTL, 1);
+   OUT_RING(cs, cmd->state.a5xx_render_cntl);
+
+   OUT_PKT4(cs, REG_A5XX_GRAS_SC_CNTL, 1);
+   OUT_RING(cs, 0x00000008);
+}
+
+static void
+tu5_feedback_copy(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t mask,
+                  bool back)
+{
+   const struct tu_subpass *subpass = cmd->state.subpass;
+
+   /* what was drawn is to be read as textures */
+   tu5_emit_flushes(cmd, cs,
+                    TU_CMD_FLAG_CCU_CLEAN_COLOR | TU_CMD_FLAG_CACHE_INVALIDATE |
+                    TU_CMD_FLAG_WAIT_FOR_IDLE);
+   tu5_no_sample_count(cs);
+
+   u_foreach_bit (i, mask) {
+      const struct tu_image_view *iview =
+         cmd->state.attachments[subpass->color_attachments[i].attachment];
+      /* with UBWC: copied as its own format, see tu5_aspect_copy_format() */
+      enum pipe_format format =
+         util_format_linear(vk_format_to_pipe_format(iview->vk.format));
+      uint32_t w = iview->vk.extent.width, h = iview->vk.extent.height;
+      struct tu5_surf image =
+         tu5_image_surf(iview->image, tu5_view_plane(iview), format,
+                        iview->vk.base_mip_level, iview->vk.base_array_layer);
+      struct tu5_surf copy =
+         tu5_buffer_surf(format, cmd->state.a5xx_fb_iova[i], w, h,
+                         cmd->state.a5xx_fb_pitch[i]);
+      VkRect2D rect = { { 0, 0 }, { w, h } };
+
+      tu5_blit_rect(cmd, cs, back ? &image : &copy, rect,
+                    back ? &copy : &image, 0, 0, w, h, false, 0);
+   }
+
+   tu5_sample_count(cs);
+   /* and the copies, or the image, by what follows */
+   tu5_emit_flushes(cmd, cs,
+                    TU_CMD_FLAG_CCU_CLEAN_COLOR | TU_CMD_FLAG_CACHE_INVALIDATE |
+                    TU_CMD_FLAG_WAIT_FOR_IDLE);
+}
+
+/* Before a draw (dynamic_reads: of a fragment shader that reads input
+ * attachments of a dynamic render pass) or secondary command buffers
+ */
+void
+tu5_feedback_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+                   bool dynamic_reads)
+{
+   const struct tu_subpass *subpass = cmd->state.subpass;
+   uint64_t offset[MAX_RTS + 1] = { 0 };
+   uint32_t pitch[MAX_RTS] = { 0 };
+   uint32_t mask = 0;
+
+   if (!cmd->state.attachments || cmd->state.a5xx_gmem)
+      return;
+
+   /* a barrier since: what was drawn is to be read */
+   if (cmd->state.a5xx_fb_barrier) {
+      cmd->state.a5xx_fb_barrier = false;
+      if (cmd->state.a5xx_fb_mask) {
+         tu5_feedback_copy(cmd, cs, cmd->state.a5xx_fb_mask, true);
+         tu5_feedback_rebind(cmd, cs);
+      }
+   }
+
+   for (uint32_t i = 0; i < subpass->color_count && i < MAX_RTS; i++) {
+      uint32_t a = subpass->color_attachments[i].attachment;
+
+      offset[i + 1] = offset[i];
+      if (a == VK_ATTACHMENT_UNUSED)
+         continue;
+
+      const struct tu_image_view *iview = cmd->state.attachments[a];
+
+      /* every colour attachment has its place in the scratch BO, for those
+       * taken later to be where the earlier ones are not
+       */
+      pitch[i] = align(iview->vk.extent.width * 4, 64);
+      offset[i + 1] += align(pitch[i] * iview->vk.extent.height, 4096);
+
+      if (!(cmd->state.a5xx_fb_mask & BITFIELD_BIT(i)) &&
+          tu5_feedback_attachment(cmd, i, dynamic_reads))
+         mask |= BITFIELD_BIT(i);
+   }
+
+   if (!mask)
+      return;
+
+   struct tu_bo *bo;
+   uint32_t last = MIN2(subpass->color_count, (uint32_t) MAX_RTS);
+
+   if (tu_get_scratch_bo(cmd->device, offset[last], &bo) != VK_SUCCESS)
+      return;
+
+   u_foreach_bit (i, mask) {
+      cmd->state.a5xx_fb_iova[i] = bo->iova + offset[i];
+      cmd->state.a5xx_fb_pitch[i] = pitch[i];
+   }
+
+   tu5_feedback_copy(cmd, cs, mask, false);
+   cmd->state.a5xx_fb_mask |= mask;
+   tu5_feedback_rebind(cmd, cs);
+}
+
+/* At the end of the subpass, or of a part of a suspended render pass */
+void
+tu5_feedback_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+{
+   cmd->state.a5xx_fb_barrier = false;
+   cmd->state.a5xx_fb_checked = false;
+   if (!cmd->state.a5xx_fb_mask)
+      return;
+
+   tu5_feedback_copy(cmd, cs, cmd->state.a5xx_fb_mask, true);
+   cmd->state.a5xx_fb_mask = 0;
+}
+
 /* A render pass: tile by tile in GMEM when tu5_use_gmem() chose it, else
  * straight into the attachments in memory.
  */
@@ -5068,6 +5256,8 @@ tu5_cmd_render(struct tu_cmd_buffer *cmd)
                           cmd->state.a5xx_pass_writes);
    cmd->state.a5xx_pass_writes = false;
    tu_cs_emit_call(cs, &cmd->draw_cs);
+   /* the copies of the attachments the last subpass read too */
+   tu5_feedback_end(cmd, cs);
    /* what the queries of the render pass end with */
    tu_cs_emit_call(cs, &cmd->draw_epilogue_cs);
 
@@ -5706,6 +5896,15 @@ tu5_draw_state(struct tu_cmd_buffer *cmd, struct tu_cs *cs, bool indexed)
    const struct tu_shader *fs_shader = cmd->state.shaders[MESA_SHADER_FRAGMENT];
    const struct vk_dynamic_graphics_state *dyn =
       &cmd->vk.dynamic_graphics_state;
+
+   /* colour attachments with UBWC that the subpass reads too */
+   if (unlikely(cmd->state.subpass->feedback_loop_color ||
+                cmd->state.a5xx_fb_barrier ||
+                (cmd->state.pass == &cmd->dynamic_pass &&
+                 !cmd->state.a5xx_fb_checked))) {
+      tu5_feedback_begin(cmd, cs, true);
+      cmd->state.a5xx_fb_checked = true;
+   }
 
    /* for the fills, clears, copies and render passes after it */
    if ((vs_shader->variant && vs_shader->variant->writes_memory) ||

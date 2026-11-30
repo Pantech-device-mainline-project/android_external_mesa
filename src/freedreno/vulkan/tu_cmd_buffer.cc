@@ -6458,6 +6458,8 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
             cmd->state.a5xx_vs = cmd->state.a5xx_fs = NULL;
             /* nor are its draws in the binning pass: every tile draws all */
             cmd->state.a5xx_binning = false;
+            /* nor whether they read the colour attachments */
+            tu5_feedback_begin(cmd, &cmd->draw_cs, true);
          }
 
          result = tu_cs_add_entries(&cmd->draw_cs, &secondary->draw_cs);
@@ -7631,6 +7633,15 @@ tu_CmdNextSubpass2(VkCommandBuffer commandBuffer,
          tu_cs_set_writeable(cs, false);
 
       tu_cond_exec_start(cs, CP_COND_EXEC_0_RENDER_MODE_SYSMEM);
+   }
+
+   /* Adreno 5xx: the copies of the attachments the subpass read too, while
+    * cmd->state.subpass was it
+    */
+   if (tu_is_a5xx(cmd->device)) {
+      cmd->state.subpass = subpass;
+      tu5_feedback_end(cmd, cs);
+      cmd->state.subpass = new_subpass;
    }
 
    tu6_emit_sysmem_resolves<CHIP>(cmd, cs, subpass);
@@ -10170,6 +10181,9 @@ tu_CmdEndRendering2EXT(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(tu_cmd_buffer, cmd_buffer, commandBuffer);
 
    if (cmd_buffer->state.suspending) {
+      /* Adreno 5xx: the part that resumes may be of another command buffer */
+      if (tu_is_a5xx(cmd_buffer->device))
+         tu5_feedback_end(cmd_buffer, &cmd_buffer->draw_cs);
       cmd_buffer->state.suspended_pass.lrz = cmd_buffer->state.lrz;
       /* We cannot pass LRZ state to next resuming renderpass, so we have to
        * force disable it here.
@@ -10441,6 +10455,10 @@ tu_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
                        const VkDependencyInfo *pDependencyInfo)
 {
    VK_FROM_HANDLE(tu_cmd_buffer, cmd_buffer, commandBuffer);
+
+   /* Adreno 5xx: see tu5_feedback_begin() */
+   if (tu_is_a5xx(cmd_buffer->device) && cmd_buffer->state.pass)
+      cmd_buffer->state.a5xx_fb_barrier = true;
 
    tu_barrier(cmd_buffer, 1, pDependencyInfo, false);
 }
