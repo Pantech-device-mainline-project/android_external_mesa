@@ -243,6 +243,12 @@ ir3_should_double_threadsize(struct ir3_shader_variant *v, unsigned regs_count)
        * rate made it worth it regardless.
        */
       if (!v->ir || uses_significant_16bit_alu(v)) {
+         /* a5xx: half of that, away from where the register file ends (the
+          * hardware hangs past it)
+          */
+         if (compiler->gen == 5)
+            return regs_count * 4 <= compiler->reg_size_vec4;
+
          /* Check that doubling the threadsize wouldn't exceed the regfile size */
          return regs_count * 2 <= compiler->reg_size_vec4;
       } else {
@@ -639,7 +645,17 @@ ir3_collect_info(struct ir3_shader_variant *v)
 
    unsigned regs_count = info->max_reg + 1 + (info->max_half_reg + 2) / 2;
 
-   info->double_threadsize = ir3_should_double_threadsize(v, regs_count);
+   /* a5xx: the half registers, in a file of their own, take half the room
+    * of a full one each of what the hardware holds for a wave (full +
+    * half / 2 <= 64 with the smaller threadsize, more hangs): count them
+    * for the doubled threadsize.
+    */
+   unsigned regs_count_double = regs_count;
+   if (compiler->gen == 5)
+      regs_count_double += (info->max_half_reg + 2) / 2;
+
+   info->double_threadsize =
+      ir3_should_double_threadsize(v, regs_count_double);
 
    /* Limit occupancy if necessary by increasing max_reg. */
    unsigned min_reg_count = ir3_get_min_reg_count(v, info->double_threadsize);
