@@ -561,24 +561,30 @@ format_list_ubwc_possible(struct tu_device *dev,
    return true;
 }
 
-/* Adreno 5xx: whether a mutable image is viewed in nothing but its format
- * and its sRGB (or UNORM) twin, as the mutable swapchains of Android are,
- * which tiling (and UBWC) do not mind
+/* Adreno 5xx: whether a mutable image is viewed in nothing but formats its
+ * tiled layout holds as it does its own: tileable ones (no swap, which the
+ * hardware ignores on tiled images; no compression) of the same block size,
+ * the layout of the tiles depending on that alone. So are the mutable
+ * swapchains of Android, viewed in their format and its sRGB (or UNORM)
+ * twin. Without a list, any compatible format may come, a swapped one too.
  */
 static bool
-tu5_srgb_views_only(const VkImageCreateInfo *pCreateInfo)
+tu5_tileable_views_only(const VkImageCreateInfo *pCreateInfo)
 {
    const VkImageFormatListCreateInfo *fmt_list =
       vk_find_struct_const(pCreateInfo->pNext, IMAGE_FORMAT_LIST_CREATE_INFO);
-   enum pipe_format f =
-      util_format_linear(vk_format_to_pipe_format(pCreateInfo->format));
+   enum pipe_format f = vk_format_to_pipe_format(pCreateInfo->format);
 
    if (!fmt_list || !fmt_list->viewFormatCount)
       return false;
 
    for (uint32_t i = 0; i < fmt_list->viewFormatCount; i++) {
-      if (util_format_linear(vk_format_to_pipe_format(
-             fmt_list->pViewFormats[i])) != f)
+      enum pipe_format v = vk_format_to_pipe_format(fmt_list->pViewFormats[i]);
+
+      if (v == f)
+         continue;
+      if (!tu5_format_tileable(v) ||
+          util_format_get_blocksize(v) != util_format_get_blocksize(f))
          return false;
    }
    return true;
@@ -613,7 +619,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
    if (tu_is_a5xx(device) &&
        ((pCreateInfo->usage & VK_IMAGE_USAGE_STORAGE_BIT) ||
         ((pCreateInfo->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) &&
-         !tu5_srgb_views_only(pCreateInfo)) ||
+         !tu5_tileable_views_only(pCreateInfo)) ||
         !tu5_format_tileable(vk_format_to_pipe_format(image->vk.format))))
       force_linear_tile = true;
 
