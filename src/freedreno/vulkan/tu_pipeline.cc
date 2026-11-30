@@ -1796,6 +1796,16 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
                                   require_full_subgroups, subgroup_info,
                                   builder->device);
 
+      /* Adreno 5xx exposes no doubled threadsize (its subgroups, of compute
+       * shaders alone, are of one invocation), which kept every shader at
+       * the smaller one. The fragment shaders may take the doubled one where
+       * the register file has room, as the blob has them: twice the fibers
+       * a wave for the same instructions (a quarter to a third less time a
+       * pixel for the shaders of Skia).
+       */
+      if (tu_is_a5xx(builder->device) && stage == MESA_SHADER_FRAGMENT)
+         keys[stage].real_wavesize = IR3_SINGLE_OR_DOUBLE;
+
       if (stage_infos[stage]) {
          struct vk_pipeline_robustness_state rs;
          vk_pipeline_robustness_state_fill(&builder->device->vk.robustness_state, &rs, builder->create_info->pNext,
