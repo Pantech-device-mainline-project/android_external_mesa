@@ -429,11 +429,24 @@ end:
        * image from its descriptor, which STIB does not encode to sRGB, nor
        * swap red and blue for in images (it does in texel buffers). As the
        * stock driver, not for those formats.
+       *
+       * And no shader can name an sRGB format: all the stores into such an
+       * image would be without one, none encoded. They are no storage
+       * images at all (dEQP-VK.pipeline.*.sampler.exact_sampling.
+       * r8g8b8a8_srgb.*_compute stored into one for the storage image bit
+       * alone).
        */
       if (vk_format_is_srgb(vk_format)) {
-         linear &= ~VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT;
-         optimal &= ~VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT;
-         buffer &= ~VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT;
+         const VkFormatFeatureFlags2 storage =
+            VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT |
+            VK_FORMAT_FEATURE_2_STORAGE_IMAGE_ATOMIC_BIT |
+            VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_BIT |
+            VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_ATOMIC_BIT |
+            VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT;
+
+         linear &= ~storage;
+         optimal &= ~storage;
+         buffer &= ~storage;
       } else if (desc->layout == UTIL_FORMAT_LAYOUT_PLAIN &&
                  desc->nr_channels >= 3 &&
                  desc->swizzle[0] == PIPE_SWIZZLE_Z &&
