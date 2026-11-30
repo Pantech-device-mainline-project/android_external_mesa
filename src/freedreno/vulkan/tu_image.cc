@@ -1313,19 +1313,19 @@ tu_image_bind(struct tu_device *device,
    }
 
    image->mem = mem;
-   image->mem_offset = offset;
+   /* where in the BO, which a block holds more than this memory */
+   image->mem_offset = mem->bo_offset + offset;
    image->iova = mem->iova + offset;
 
    if (image->vk.usage & (VK_IMAGE_USAGE_FRAGMENT_DENSITY_MAP_BIT_EXT |
                           VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT)) {
       assert(mem->bo); /* Transient images cannot have these usages */
-      if (!mem->bo->map) {
-         result = tu_bo_map(device, mem->bo, NULL);
-         if (result != VK_SUCCESS)
-            return result;
-      }
+      void *map;
+      result = tu_mem_map(device, mem, NULL, &map);
+      if (result != VK_SUCCESS)
+         return result;
 
-      image->map = (char *) mem->bo->map + offset;
+      image->map = (char *) map + offset;
    } else {
       image->map = NULL;
    }

@@ -3374,6 +3374,9 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
    device->vk.get_timestamp = tu_device_get_timestamp;
 
    mtx_init(&device->bo_mutex, mtx_plain);
+   mtx_init(&device->mem_block_mutex, mtx_plain);
+   for (unsigned i = 0; i < ARRAY_SIZE(device->mem_blocks); i++)
+      list_inithead(&device->mem_blocks[i]);
    mtx_init(&device->pipeline_mutex, mtx_plain);
    mtx_init(&device->kgsl_profiling_mutex, mtx_plain);
    mtx_init(&device->event_mutex, mtx_plain);
@@ -3898,6 +3901,15 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
       tu_bo_finish(device, device->a5xx_vsc_bo);
    tu_bo_finish(device, device->global_bo);
 
+   for (unsigned i = 0; i < ARRAY_SIZE(device->mem_blocks); i++) {
+      list_for_each_entry_safe(struct tu_mem_block, block,
+                               &device->mem_blocks[i], link) {
+         util_vma_heap_finish(&block->heap);
+         tu_bo_finish(device, block->bo);
+         vk_free(&device->vk.alloc, block);
+      }
+   }
+
    if (device->vm_bind_fence_fd != -1)
       close(device->vm_bind_fence_fd);
 
@@ -4127,10 +4139,15 @@ tu_memory_get_ref(struct tu_device_memory *mem)
 }
 
 static void
+tu_mem_subfree(struct tu_device *device, struct tu_device_memory *mem);
+
+static void
 _tu_destroy_memory(struct tu_device *device,
                   struct tu_device_memory *mem)
 {
-   if (mem->bo) {
+   if (mem->block) {
+      tu_mem_subfree(device, mem);
+   } else if (mem->bo) {
       p_atomic_add(&tu_heap_used, -mem->bo->size);
       tu_bo_finish(device, mem->bo);
    }
@@ -4185,6 +4202,130 @@ tu_memory_emit_report(struct tu_device *device,
    vk_emit_device_memory_report(&device->vk, type, mem->bo->unique_id,
                                 mem->bo->size, VK_OBJECT_TYPE_DEVICE_MEMORY,
                                 (uintptr_t)(mem), /* heap_index */ 0);
+}
+
+/* Adreno 5xx: allocations up to this size are cut out of blocks of the
+ * other size, which are freed again when empty unless the last one.
+ */
+#define TU_MEM_SUBALLOC_MAX (384 * 1024)
+#define TU_MEM_BLOCK_SIZE (4 * 1024 * 1024)
+/* what images need of their memory, see fdl5 base_align */
+#define TU_MEM_SUBALLOC_ALIGN 4096
+/* util_vma_heap gives 0 for failure: the offsets start above it */
+#define TU_MEM_BLOCK_BASE TU_MEM_SUBALLOC_ALIGN
+
+static VkResult
+tu_mem_suballoc(struct tu_device *device, struct tu_device_memory *mem,
+                uint64_t size, uint32_t type)
+{
+   uint64_t aligned = align64(size, TU_MEM_SUBALLOC_ALIGN);
+   struct tu_mem_block *found = NULL;
+   uint64_t offset = 0;
+
+   /* the heap counts the bytes taken, not the blocks */
+   uint64_t used = p_atomic_add_return(&tu_heap_used, aligned);
+   if (used > device->physical_device->heap.size) {
+      p_atomic_add(&tu_heap_used, -aligned);
+      return vk_errorf(device, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                       "Out of heap memory");
+   }
+
+   mtx_lock(&device->mem_block_mutex);
+
+   list_for_each_entry(struct tu_mem_block, block, &device->mem_blocks[type],
+                       link) {
+      offset = util_vma_heap_alloc(&block->heap, aligned,
+                                   TU_MEM_SUBALLOC_ALIGN);
+      if (offset) {
+         found = block;
+         break;
+      }
+   }
+
+   if (!found) {
+      struct tu_mem_block *block = (struct tu_mem_block *)
+         vk_zalloc(&device->vk.alloc, sizeof(*block), 8,
+                   VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+      VkResult result = VK_ERROR_OUT_OF_HOST_MEMORY;
+      if (block)
+         result = tu_bo_init_new_explicit_iova(
+            device, NULL, &block->bo, TU_MEM_BLOCK_SIZE, 0,
+            device->physical_device->memory.types[type], TU_BO_ALLOC_NO_FLAGS,
+            NULL, "vkAllocateMemory() block");
+      if (result != VK_SUCCESS) {
+         vk_free(&device->vk.alloc, block);
+         mtx_unlock(&device->mem_block_mutex);
+         p_atomic_add(&tu_heap_used, -aligned);
+         return vk_error(device, result);
+      }
+
+      util_vma_heap_init(&block->heap, TU_MEM_BLOCK_BASE, TU_MEM_BLOCK_SIZE);
+      /* the lowest offsets first, for the block to empty from the top */
+      block->heap.alloc_high = false;
+      list_add(&block->link, &device->mem_blocks[type]);
+
+      offset = util_vma_heap_alloc(&block->heap, aligned,
+                                   TU_MEM_SUBALLOC_ALIGN);
+      assert(offset);
+      found = block;
+   }
+
+   found->used += aligned;
+   mtx_unlock(&device->mem_block_mutex);
+
+   mem->bo = found->bo;
+   mem->block = found;
+   mem->bo_offset = offset - TU_MEM_BLOCK_BASE;
+   mem->block_size = aligned;
+   mem->iova = found->bo->iova + mem->bo_offset;
+   return VK_SUCCESS;
+}
+
+static void
+tu_mem_subfree(struct tu_device *device, struct tu_device_memory *mem)
+{
+   struct tu_mem_block *block = mem->block;
+   uint32_t type = mem->vk.memory_type_index;
+
+   mtx_lock(&device->mem_block_mutex);
+
+   util_vma_heap_free(&block->heap, mem->bo_offset + TU_MEM_BLOCK_BASE,
+                      mem->block_size);
+   block->used -= mem->block_size;
+
+   /* an empty block goes, unless it is the only one of the type */
+   if (!block->used && !list_is_singular(&device->mem_blocks[type])) {
+      list_del(&block->link);
+      util_vma_heap_finish(&block->heap);
+      tu_bo_finish(device, block->bo);
+      vk_free(&device->vk.alloc, block);
+   }
+
+   mtx_unlock(&device->mem_block_mutex);
+   p_atomic_add(&tu_heap_used, -mem->block_size);
+   mem->bo = NULL;
+   mem->block = NULL;
+}
+
+/* The CPU address of a block, mapped once for all cut out of it */
+VkResult
+tu_mem_map(struct tu_device *device, struct tu_device_memory *mem,
+           void *placed_addr, void **map)
+{
+   VkResult result = VK_SUCCESS;
+
+   if (mem->block) {
+      mtx_lock(&device->mem_block_mutex);
+      if (!mem->bo->map)
+         result = tu_bo_map(device, mem->bo, NULL);
+      mtx_unlock(&device->mem_block_mutex);
+   } else {
+      result = tu_bo_map(device, mem->bo, placed_addr);
+   }
+
+   if (result == VK_SUCCESS)
+      *map = (char *) mem->bo->map + mem->bo_offset;
+   return result;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
@@ -4290,12 +4431,29 @@ tu_AllocateMemory(VkDevice _device,
       VkMemoryPropertyFlags mem_property =
          device->physical_device->memory.types[pAllocateInfo->memoryTypeIndex];
 
-      result = _tu_init_memory(device, mem, mem_property, alloc_flags,
-                               pAllocateInfo->allocationSize, client_address,
-                               name);
+      /* Dedicated allocations too, which Skia makes of all that is more
+       * than half its blocks of 64 KiB: what is not exported, replayable,
+       * lazy, mapped in place or reported by its own BO needs no BO of its
+       * own.
+       */
+      bool suballoc =
+         tu_is_a5xx(device) &&
+         pAllocateInfo->allocationSize <= TU_MEM_SUBALLOC_MAX &&
+         alloc_flags == TU_BO_ALLOC_NO_FLAGS && !export_info && !wsi_info &&
+         !(mem_property & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) &&
+         !device->vk.enabled_features.memoryMapPlaced &&
+         !device->vk.memory_reports;
+
+      if (suballoc)
+         result = tu_mem_suballoc(device, mem, pAllocateInfo->allocationSize,
+                                  pAllocateInfo->memoryTypeIndex);
+      else
+         result = _tu_init_memory(device, mem, mem_property, alloc_flags,
+                                  pAllocateInfo->allocationSize,
+                                  client_address, name);
    }
 
-   if (result == VK_SUCCESS && !mem->lazy) {
+   if (result == VK_SUCCESS && !mem->lazy && !mem->block) {
       result = tu_add_to_heap(device, mem->bo);
       mem->iova = mem->bo->iova;
    }
@@ -4443,11 +4601,12 @@ tu_MapMemory2KHR(VkDevice _device, const VkMemoryMapInfoKHR *pMemoryMapInfo, voi
       placed_addr = placed_info->pPlacedAddress;
    }
 
-   result = tu_bo_map(device, mem->bo, placed_addr);
+   void *map;
+   result = tu_mem_map(device, mem, placed_addr, &map);
    if (result != VK_SUCCESS)
       return result;
 
-   *ppData = (char *) mem->bo->map + pMemoryMapInfo->offset;
+   *ppData = (char *) map + pMemoryMapInfo->offset;
    return VK_SUCCESS;
 }
 
@@ -4457,7 +4616,8 @@ tu_UnmapMemory2KHR(VkDevice _device, const VkMemoryUnmapInfoKHR *pMemoryUnmapInf
    VK_FROM_HANDLE(tu_device, device, _device);
    VK_FROM_HANDLE(tu_device_memory, mem, pMemoryUnmapInfo->memory);
 
-   if (mem == NULL)
+   /* a block stays mapped, for all that is cut out of it */
+   if (mem == NULL || mem->block)
       return VK_SUCCESS;
 
    return tu_bo_unmap(device, mem->bo, pMemoryUnmapInfo->flags & VK_MEMORY_UNMAP_RESERVE_BIT_EXT);
@@ -4478,7 +4638,11 @@ sync_cache(VkDevice _device,
 
    for (uint32_t i = 0; i < count; i++) {
       VK_FROM_HANDLE(tu_device_memory, mem, ranges[i].memory);
-      tu_bo_sync_cache(device, mem->bo, ranges[i].offset, ranges[i].size, op);
+      VkDeviceSize size = ranges[i].size;
+      if (mem->block && size == VK_WHOLE_SIZE)
+         size = mem->block_size - ranges[i].offset;
+      tu_bo_sync_cache(device, mem->bo, mem->bo_offset + ranges[i].offset,
+                       size, op);
    }
 
    return VK_SUCCESS;

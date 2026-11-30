@@ -204,7 +204,8 @@ tu_BindBufferMemory2(VkDevice device,
 
       if (mem) {
          buffer->bo = mem->bo;
-         buffer->vk.device_address = mem->bo->iova + pBindInfos[i].memoryOffset;
+         buffer->vk.device_address =
+            (mem->block ? mem->iova : mem->bo->iova) + pBindInfos[i].memoryOffset;
          if (buffer->vk.usage &
              (VK_BUFFER_USAGE_2_SAMPLER_DESCRIPTOR_BUFFER_BIT_EXT |
               VK_BUFFER_USAGE_2_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT))
@@ -212,7 +213,7 @@ tu_BindBufferMemory2(VkDevice device,
 #ifdef HAVE_PERFETTO
          tu_perfetto_log_bind_buffer(dev, buffer);
 #endif
-         buffer->bo_size = mem->bo->size;
+         buffer->bo_size = mem->block ? mem->block_size : mem->bo->size;
       } else {
          buffer->bo = NULL;
       }

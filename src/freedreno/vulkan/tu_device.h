@@ -425,6 +425,12 @@ struct tu_device
    /* bo list for dumping: */
    struct util_dynarray dump_bo_list;
    mtx_t bo_mutex;
+
+   /* Adreno 5xx: the blocks small allocations of each memory type are cut
+    * out of, see tu_mem_suballoc()
+    */
+   mtx_t mem_block_mutex;
+   struct list_head mem_blocks[VK_MAX_MEMORY_TYPES];
    /* protects imported BOs creation/freeing */
    struct u_rwlock dma_bo_lock;
    int vm_bind_fence_fd;
@@ -545,12 +551,29 @@ struct TU_TESS<chip_range(CHIP >= A8XX)> {
    static const size_t BO_SIZE = FACTOR_SIZE + PARAM_SIZE;
 };
 
+/* A BO small allocations are cut out of. Every BO costs each submit, which
+ * passes all of them to the kernel: Skia allocates its buffers and images
+ * in many allocations of 64 KiB and so.
+ */
+struct tu_mem_block
+{
+   struct list_head link;
+   struct tu_bo *bo;
+   struct util_vma_heap heap;
+   uint64_t used;
+};
+
 struct tu_device_memory
 {
    struct vk_device_memory vk;
 
    uint64_t iova;
    uint64_t size;
+
+   /* Cut out of a block: where in its BO (bo), and the bytes taken there */
+   struct tu_mem_block *block;
+   uint64_t bo_offset;
+   uint64_t block_size;
 
    uint32_t refcnt;
 
@@ -571,6 +594,10 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_device_memory, vk.base, VkDeviceMemory,
 void
 tu_destroy_memory(struct tu_device *device,
                   struct tu_device_memory *mem);
+
+VkResult
+tu_mem_map(struct tu_device *device, struct tu_device_memory *mem,
+           void *placed_addr, void **map);
 
 VkResult
 tu_allocate_lazy_memory(struct tu_device *dev,
