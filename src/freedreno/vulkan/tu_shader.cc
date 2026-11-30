@@ -3987,8 +3987,18 @@ tu_lower_nir(struct tu_device *dev,
    /* Adreno 5xx: a vertex shader that writes no position hangs the GPU
     * (dEQP-VK.pipeline.*.no_position.*.v0): it writes zeroes, the position
     * being undefined then.
+    *
+    * The shaders of the libraries linked with their optimization come here
+    * again, their outputs lowered and the variables of those gone at times:
+    * what they write tells then (dEQP-VK.pipeline.pipeline_library.
+    * extended_dynamic_state.misc.dynamic_sample_shading_* drew nothing, its
+    * position zeroed after it was written).
     */
+   if (nir->info.stage == MESA_SHADER_VERTEX && tu_is_a5xx(dev))
+      nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+
    if (nir->info.stage == MESA_SHADER_VERTEX && tu_is_a5xx(dev) &&
+       !(nir->info.outputs_written & VARYING_BIT_POS) &&
        !nir_find_variable_with_location(nir, nir_var_shader_out,
                                         VARYING_SLOT_POS)) {
       nir_function_impl *impl = nir_shader_get_entrypoint(nir);
