@@ -46,6 +46,12 @@ struct tu_image
 
    struct fdl_lrz_layout lrz_layout;
 
+   /* Adreno 5xx: the LRZ of the depth images (level 0, layer 0), or 0: the
+    * fast clear buffer there, the LRZ buffer 4 KiB after, as fd5 has them
+    */
+   uint64_t a5xx_lrz_offset;
+   uint32_t a5xx_lrz_pitch, a5xx_lrz_height;
+
    /* Maximum width/height of tiles for use with this image, or ~0 if no constraints. */
    uint32_t max_tile_w_constraint_fdm;
    uint32_t max_tile_h_constraint_fdm;

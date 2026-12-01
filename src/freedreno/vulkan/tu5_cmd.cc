@@ -120,16 +120,291 @@ tu5_cache_flush(struct tu_cs *cs)
    tu_cs_emit_wfi(cs);
 }
 
+/* What LRZ wrote made visible and its cache dropped, with the fast clear
+ * buffer the draws used (as the blob, after its LRZ clears and at the end of
+ * a render pass)
+ */
 static void
-tu5_emit_lrz_flush(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+tu5_emit_lrz_flush_fc(struct tu_cmd_buffer *cmd, struct tu_cs *cs, bool fc)
 {
    OUT_PKT4(cs, REG_A5XX_GRAS_LRZ_CNTL, 1);
-   OUT_RING(cs, A5XX_GRAS_LRZ_CNTL_ENABLE);
+   OUT_RING(cs, COND(fc, A5XX_GRAS_LRZ_CNTL_FC_ENABLE));
+   OUT_PKT4(cs, REG_A5XX_GRAS_LRZ_CNTL, 1);
+   OUT_RING(cs, A5XX_GRAS_LRZ_CNTL_ENABLE |
+                   COND(fc, A5XX_GRAS_LRZ_CNTL_FC_ENABLE));
 
    tu5_event_write(cmd, cs, LRZ_FLUSH_INVALIDATE, false);
 
    OUT_PKT4(cs, REG_A5XX_GRAS_LRZ_CNTL, 1);
    OUT_RING(cs, 0x0);
+}
+
+static void
+tu5_emit_lrz_flush(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+{
+   tu5_emit_lrz_flush_fc(cmd, cs, false);
+}
+
+/* LRZ, the low resolution Z: a depth of 16 bits for each 8x8 pixels, which
+ * GRAS tests the fragments of the draws against before the depth test, to
+ * reject the hidden ones by blocks: they no longer read the depth buffer
+ * (in memory, a full-screen draw behind others costs 0.76 ns a pixel, the
+ * depth test reading it). As the blob, fd5 (debug only) and Mesa's russet
+ * have it:
+ *
+ * Only in a render pass that clears depth, which clears LRZ with it, before
+ * its draws; flushed after the binning pass and at the end. The first draw
+ * that uses it picks the direction (LESS-like or GREATER-like), and a draw
+ * that could move the depth the other way ends it for the rest of the pass.
+ */
+static void
+tu5_lrz_emit_buffers(struct tu_cs *cs, const struct tu_image_view *iview)
+{
+   const struct tu_image *image = iview ? iview->image : NULL;
+
+   if (image && image->a5xx_lrz_offset) {
+      uint64_t iova = image->iova + image->a5xx_lrz_offset;
+
+      OUT_PKT4(cs, REG_A5XX_GRAS_LRZ_BUFFER_BASE, 3);
+      tu_cs_emit_qw(cs, iova + 0x1000);
+      OUT_RING(cs, A5XX_GRAS_LRZ_BUFFER_PITCH(image->a5xx_lrz_pitch));
+
+      OUT_PKT4(cs, REG_A5XX_GRAS_LRZ_FAST_CLEAR_BUFFER_BASE, 2);
+      tu_cs_emit_qw(cs, iova);
+   } else {
+      OUT_PKT4(cs, REG_A5XX_GRAS_LRZ_BUFFER_BASE, 3);
+      OUT_RING(cs, 0x00000000);
+      OUT_RING(cs, 0x00000000);
+      OUT_RING(cs, 0x00000000);
+
+      OUT_PKT4(cs, REG_A5XX_GRAS_LRZ_FAST_CLEAR_BUFFER_BASE, 2);
+      OUT_RING(cs, 0x00000000);
+      OUT_RING(cs, 0x00000000);
+   }
+}
+
+/* Whether the attachment is cleared of its depth: the depth formats without
+ * stencil keep the clear as the colour bit (attachment_set_ops())
+ */
+static bool
+tu5_att_clears_depth(const struct tu_render_pass_attachment *att)
+{
+   return vk_format_has_depth(att->format) &&
+          (vk_format_has_stencil(att->format)
+              ? (att->clear_mask & VK_IMAGE_ASPECT_DEPTH_BIT)
+              : att->clear_mask);
+}
+
+/* At the start of a render pass: whether its draws may use the LRZ of its
+ * depth attachment. One subpass over one layer, of the first level and layer
+ * of an image of one sample (what LRZ is allocated for), which it clears of
+ * its depth; not read in the pass, nor suspended or resumed (allowed).
+ */
+void
+tu5_lrz_begin(struct tu_cmd_buffer *cmd, bool allowed)
+{
+   const struct tu_render_pass *pass = cmd->state.pass;
+   const struct tu_framebuffer *fb = cmd->state.framebuffer;
+
+   memset(&cmd->state.a5xx_lrz, 0, sizeof(cmd->state.a5xx_lrz));
+   cmd->state.a5xx_lrz_cntl = ~0u;
+   cmd->state.a5xx_lrz_bcntl = 0;
+
+   if (!allowed || TU_DEBUG(NOLRZ) || !pass || pass->subpass_count != 1 ||
+       !fb || fb->layers > 1 || pass->num_views)
+      return;
+
+   const struct tu_subpass *subpass = &pass->subpasses[0];
+   uint32_t a = subpass->depth_stencil_attachment.attachment;
+
+   if (a == VK_ATTACHMENT_UNUSED || !subpass->depth_used ||
+       subpass->multiview_mask || subpass->samples > VK_SAMPLE_COUNT_1_BIT ||
+       subpass->feedback_loop_ds || subpass->input_count ||
+       !tu5_att_clears_depth(&pass->attachments[a]))
+      return;
+
+   const struct tu_image_view *iview = cmd->state.attachments[a];
+
+   if (!iview || !iview->image->a5xx_lrz_offset ||
+       iview->vk.base_mip_level || iview->vk.base_array_layer)
+      return;
+
+   cmd->state.a5xx_lrz.view = cmd->state.a5xx_lrz.cleared = iview;
+   cmd->state.a5xx_lrz.clear_depth =
+      cmd->state.clear_values[a].depthStencil.depth;
+}
+
+/* Something drew or cleared the depth unseen by LRZ: no more of it */
+void
+tu5_lrz_invalidate(struct tu_cmd_buffer *cmd)
+{
+   cmd->state.a5xx_lrz.view = NULL;
+}
+
+static bool
+tu5_lrz_used(const struct tu_cmd_buffer *cmd)
+{
+   return cmd->state.a5xx_lrz.cleared && cmd->state.a5xx_lrz.dir;
+}
+
+/* GRAS_LRZ_CNTL of a draw, for the draw stream (sysmem, or each tile) and
+ * the binning pass, as russet's draw_cntl():
+ *
+ * - LRZ only rejects what the depth test would: off for a depth test that is
+ *   neither LESS-like nor GREATER-like, a fragment shader that decides the
+ *   depth or has side effects, stencil ops that write for what fails.
+ * - A draw that could move the depth away (the other direction, ALWAYS,
+ *   NOT_EQUAL, a depth of the shader) ends LRZ for the rest of the pass.
+ * - LRZ_WRITE records the depth: off for what may not write its depth.
+ * - The binning pass runs every draw before the tiles, so its LRZ writes
+ *   act on the earlier draws of the tiles too: after a depth write that
+ *   shows what is behind it (blending, or depth alone after colour), off
+ *   for the rest of the pass in the binning pass.
+ */
+static uint32_t
+tu5_lrz_draw(struct tu_cmd_buffer *cmd, const struct ir3_shader_variant *fs,
+             uint32_t *binning)
+{
+   const struct vk_dynamic_graphics_state *dyn =
+      &cmd->vk.dynamic_graphics_state;
+   const struct tu_subpass *subpass = cmd->state.subpass;
+   uint32_t zs = subpass->depth_stencil_attachment.attachment;
+   bool depth_test = zs != VK_ATTACHMENT_UNUSED && dyn->ds.depth.test_enable &&
+                     subpass->depth_used;
+   bool write = depth_test && dyn->ds.depth.write_enable;
+   uint8_t dir;
+
+   *binning = 0;
+   if (!cmd->state.a5xx_lrz.view || !depth_test)
+      return 0;
+
+   switch (dyn->ds.depth.compare_op) {
+   case VK_COMPARE_OP_LESS:
+   case VK_COMPARE_OP_LESS_OR_EQUAL:
+      dir = 1;
+      break;
+   case VK_COMPARE_OP_GREATER:
+   case VK_COMPARE_OP_GREATER_OR_EQUAL:
+      dir = 2;
+      break;
+   case VK_COMPARE_OP_EQUAL:
+   case VK_COMPARE_OP_NEVER:
+      /* writes the depth it has, or nothing */
+      dir = 0;
+      break;
+   default:
+      if (write)
+         tu5_lrz_invalidate(cmd);
+      return 0;
+   }
+
+   /* the depth of the shader is not what LRZ would test */
+   if (!fs || fs->writes_pos) {
+      if (write)
+         tu5_lrz_invalidate(cmd);
+      return 0;
+   }
+
+   /* the direction of every draw that may write depth, also those that do
+    * not use LRZ: their depth is to go the way LRZ assumes
+    */
+   if (dir) {
+      if (!cmd->state.a5xx_lrz.dir) {
+         float c = cmd->state.a5xx_lrz.clear_depth;
+
+         /* the fast clear, which clears to the far depth of the
+          * direction: what else the pass clears to has no LRZ
+          */
+         if ((dir == 1 && c != 1.0f) || (dir == 2 && c != 0.0f)) {
+            tu5_lrz_invalidate(cmd);
+            return 0;
+         }
+         cmd->state.a5xx_lrz.dir = dir;
+         cmd->state.a5xx_lrz.fast_clear = true;
+      } else if (cmd->state.a5xx_lrz.dir != dir) {
+         if (write)
+            tu5_lrz_invalidate(cmd);
+         return 0;
+      }
+   }
+
+   /* how the colour writes treat what is behind */
+   bool reads_dst = false, any_write = false;
+   for (uint32_t i = 0; i < subpass->color_count; i++) {
+      if (subpass->color_attachments[i].attachment == VK_ATTACHMENT_UNUSED)
+         continue;
+      uint8_t mask = (dyn->cb.color_write_enables & BITFIELD_BIT(i))
+                        ? dyn->cb.attachments[i].write_mask : 0;
+      if (!mask)
+         continue;
+      if (dyn->cb.logic_op_enable || dyn->cb.attachments[i].blend_enable ||
+          mask != 0xf || dyn->cal.color_map[i] != i)
+         reads_dst = true;
+      any_write = true;
+   }
+   if (write && (reads_dst || (!any_write && cmd->state.a5xx_lrz.color_written)))
+      cmd->state.a5xx_lrz.binning_nowrite = true;
+   if (any_write)
+      cmd->state.a5xx_lrz.color_written = true;
+
+   if (!dir)
+      return 0;
+
+   /* side effects to happen for every fragment the depth test would reject */
+   if (fs->no_earlyz)
+      return 0;
+
+   bool stencil_test = dyn->ds.stencil.test_enable && subpass->stencil_used &&
+                       vk_format_has_stencil(cmd->state.pass->attachments[zs].format);
+   if (stencil_test) {
+      const struct vk_stencil_test_face_state *f[2] = {
+         &dyn->ds.stencil.front, &dyn->ds.stencil.back,
+      };
+      for (unsigned i = 0; i < 2; i++) {
+         if (f[i]->write_mask &&
+             (f[i]->op.depth_fail != VK_STENCIL_OP_KEEP ||
+              f[i]->op.fail != VK_STENCIL_OP_KEEP))
+            return 0;
+      }
+   }
+
+   /* the stencil test comes after LRZ: one that may fail could kill
+    * fragments whose depth LRZ wrote
+    */
+   bool stencil_may_kill =
+      stencil_test && !(dyn->ds.stencil.front.op.compare == VK_COMPARE_OP_ALWAYS &&
+                        dyn->ds.stencil.back.op.compare == VK_COMPARE_OP_ALWAYS);
+   bool lrz_write = write && !stencil_may_kill &&
+                    !dyn->ds.depth.bounds_test.enable && !fs->has_kill &&
+                    !fs->writes_smask && !fs->writes_stencilref &&
+                    !dyn->ms.alpha_to_coverage_enable;
+
+   uint32_t cntl = A5XX_GRAS_LRZ_CNTL_ENABLE |
+                   COND(dir == 2, A5XX_GRAS_LRZ_CNTL_GREATER) |
+                   COND(cmd->state.a5xx_lrz.fast_clear,
+                        A5XX_GRAS_LRZ_CNTL_FC_ENABLE);
+
+   *binning = cntl | COND(lrz_write && !cmd->state.a5xx_lrz.binning_nowrite,
+                          A5XX_GRAS_LRZ_CNTL_LRZ_WRITE);
+   return cntl | COND(lrz_write, A5XX_GRAS_LRZ_CNTL_LRZ_WRITE);
+}
+
+/* Before the draws of a render pass that used LRZ: its fast clear, in
+ * BYPASS
+ */
+static void
+tu5_lrz_clear(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+{
+   bool greater = cmd->state.a5xx_lrz.dir == 2;
+
+   tu5_lrz_emit_buffers(cs, cmd->state.a5xx_lrz.cleared);
+
+   OUT_PKT4(cs, REG_A5XX_GRAS_LRZ_CNTL, 1);
+   OUT_RING(cs, COND(greater, A5XX_GRAS_LRZ_CNTL_GREATER) |
+                   A5XX_GRAS_LRZ_CNTL_FC_ENABLE);
+   tu5_event_write(cmd, cs, LRZ_CLEAR, false);
+
+   tu5_emit_lrz_flush_fc(cmd, cs, true);
 }
 
 static enum a4xx_state_block
@@ -2883,14 +3158,11 @@ tu5_emit_zs_gmem(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t a)
    OUT_RING(cs, 0x00000000);
    OUT_RING(cs, 0x00000000);
 
-   OUT_PKT4(cs, REG_A5XX_GRAS_LRZ_BUFFER_BASE, 3);
-   OUT_RING(cs, 0x00000000);
-   OUT_RING(cs, 0x00000000);
-   OUT_RING(cs, 0x00000000);
-
-   OUT_PKT4(cs, REG_A5XX_GRAS_LRZ_FAST_CLEAR_BUFFER_BASE, 2);
-   OUT_RING(cs, 0x00000000);
-   OUT_RING(cs, 0x00000000);
+   /* the LRZ of the render pass, see tu5_lrz_begin() */
+   tu5_lrz_emit_buffers(cs, cmd->state.a5xx_lrz.cleared &&
+                                  cmd->state.a5xx_lrz.cleared ==
+                                     cmd->state.attachments[a]
+                               ? cmd->state.a5xx_lrz.cleared : NULL);
 
    if (att->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
       struct tu5_surf st = tu5_gmem_surf(cmd, a, true);
@@ -3055,6 +3327,9 @@ tu5_emit_zs(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t layer)
 
       tu5_emit_zs_surface(cs, iview->image, iview->vk.base_mip_level,
                           iview->vk.base_array_layer + layer);
+      /* the LRZ of the render pass, see tu5_lrz_begin() */
+      if (cmd->state.a5xx_lrz.cleared && cmd->state.a5xx_lrz.cleared == iview)
+         tu5_lrz_emit_buffers(cs, iview);
    } else {
       tu5_emit_zs_surface(cs, NULL, 0, 0);
    }
@@ -3136,8 +3411,9 @@ static void
 tu5_draw_rect(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
               const struct tu5_rect_draw *d)
 {
-   /* the program state of the draws is to be written out again */
+   /* the program state of the draws is to be written out again, and LRZ */
    cmd->state.a5xx_vs = cmd->state.a5xx_fs = NULL;
+   cmd->state.a5xx_lrz_cntl = ~0u;
    tu5_disable_draw_states(cs);
 
    struct tu5_program prog = {};
@@ -4422,6 +4698,11 @@ tu5_clear_attachments(struct tu_cmd_buffer *cmd, uint32_t attachment_count,
       const VkClearAttachment *att = &attachments[i];
       int rt = -1;
 
+      /* a depth LRZ does not know of */
+      if (att->aspectMask &
+          (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
+         tu5_lrz_invalidate(cmd);
+
       if (att->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) {
          if (att->colorAttachment >= subpass->color_count ||
              subpass->color_attachments[att->colorAttachment].attachment ==
@@ -4579,18 +4860,8 @@ tu5_pass_clears_depth(const struct tu_render_pass *pass)
    for (uint32_t i = 0; i < pass->subpass_count; i++) {
       uint32_t a = pass->subpasses[i].depth_stencil_attachment.attachment;
 
-      if (a == VK_ATTACHMENT_UNUSED)
-         continue;
-
-      const struct tu_render_pass_attachment *att = &pass->attachments[a];
-
-      /* the depth formats without stencil keep the clear as the colour bit
-       * (attachment_set_ops())
-       */
-      if (vk_format_has_depth(att->format) &&
-          (vk_format_has_stencil(att->format)
-              ? (att->clear_mask & VK_IMAGE_ASPECT_DEPTH_BIT)
-              : att->clear_mask))
+      if (a != VK_ATTACHMENT_UNUSED &&
+          tu5_att_clears_depth(&pass->attachments[a]))
          return true;
    }
    return false;
@@ -4834,6 +5105,9 @@ tu5_cmd_render_gmem(struct tu_cmd_buffer *cmd)
    tu5_set_render_mode(cs, BYPASS);
    tu5_cache_flush(cs);
    tu5_emit_lrz_flush(cmd, cs);
+   /* the LRZ the binning pass and the tiles test, cleared before them */
+   if (tu5_lrz_used(cmd))
+      tu5_lrz_clear(cmd, cs);
 
    OUT_PKT4(cs, REG_A5XX_GRAS_CL_CNTL, 1);
    OUT_RING(cs, 0x00000080);
@@ -4943,7 +5217,8 @@ tu5_cmd_render_gmem(struct tu_cmd_buffer *cmd)
       OUT_PKT4(cs, REG_A5XX_VPC_SO_OVERRIDE, 1);
       OUT_RING(cs, A5XX_VPC_SO_OVERRIDE_SO_DISABLE);
 
-      tu5_emit_lrz_flush(cmd, cs);
+      /* the tiles test the LRZ the binning pass wrote */
+      tu5_emit_lrz_flush_fc(cmd, cs, tu5_lrz_used(cmd));
    }
 
    tu5_set_render_mode(cs, GMEM);
@@ -5047,7 +5322,7 @@ tu5_cmd_render_gmem(struct tu_cmd_buffer *cmd)
 
    OUT_PKT7(cs, CP_SKIP_IB2_ENABLE_GLOBAL, 1);
    OUT_RING(cs, 0x0);
-   tu5_emit_lrz_flush(cmd, cs);
+   tu5_emit_lrz_flush_fc(cmd, cs, tu5_lrz_used(cmd));
    tu5_cache_flush(cs);
    tu5_set_render_mode(cs, BYPASS);
 
@@ -5095,6 +5370,9 @@ tu5_emit_subpass_begin(struct tu_cmd_buffer *cmd)
 
    OUT_PKT4(cs, REG_A5XX_GRAS_SC_CNTL, 1);
    OUT_RING(cs, 0x00000008);
+
+   /* each tile runs the stream from here: LRZ written with the first draw */
+   cmd->state.a5xx_lrz_cntl = ~0u;
 }
 
 /* Render feedback with UBWC.
@@ -5158,6 +5436,9 @@ tu5_feedback_rebind(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
 
    OUT_PKT4(cs, REG_A5XX_GRAS_SC_CNTL, 1);
    OUT_RING(cs, 0x00000008);
+
+   /* each tile runs the stream from here: LRZ written with the first draw */
+   cmd->state.a5xx_lrz_cntl = ~0u;
 }
 
 static void
@@ -5292,9 +5573,13 @@ tu5_cmd_render(struct tu_cmd_buffer *cmd)
    tu5_sysmem_begin_flush(cmd, cs, fb->width, fb->height,
                           cmd->state.a5xx_pass_writes);
    cmd->state.a5xx_pass_writes = false;
+   if (tu5_lrz_used(cmd))
+      tu5_lrz_clear(cmd, cs);
    tu_cs_emit_call(cs, &cmd->draw_cs);
    /* the copies of the attachments the last subpass read too */
    tu5_feedback_end(cmd, cs);
+   if (tu5_lrz_used(cmd))
+      tu5_emit_lrz_flush_fc(cmd, cs, true);
    /* what the queries of the render pass end with */
    tu_cs_emit_call(cs, &cmd->draw_epilogue_cs);
 
@@ -5637,8 +5922,7 @@ tu5_emit_depth_stencil(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
                                                   &dyn->ds.stencil.back)
                              : 0);
 
-   OUT_PKT4(cs, REG_A5XX_GRAS_LRZ_CNTL, 1);
-   OUT_RING(cs, 0x00000000);
+   /* GRAS_LRZ_CNTL is written with each draw, see tu5_lrz_draw() */
 
    OUT_PKT4(cs, REG_A5XX_RB_STENCILREFMASK, 2);
    OUT_RING(cs, A5XX_RB_STENCILREFMASK_STENCILWRITEMASK(
@@ -5895,8 +6179,9 @@ tu5_binning_state(struct tu_cmd_buffer *cmd, struct tu_cs *cs, bool indexed)
    OUT_RING(cs, 0x00000000);
    OUT_PKT4(cs, REG_A5XX_RB_ALPHA_CONTROL, 1);
    OUT_RING(cs, 0x00000000);
+   /* LRZ written for the tiles, see tu5_lrz_draw() */
    OUT_PKT4(cs, REG_A5XX_GRAS_LRZ_CNTL, 1);
-   OUT_RING(cs, 0x00000000);
+   OUT_RING(cs, cmd->state.a5xx_lrz_bcntl);
    OUT_PKT4(cs, REG_A5XX_RB_DEPTH_PLANE_CNTL, 1);
    OUT_RING(cs, 0x00000000);
    OUT_PKT4(cs, REG_A5XX_GRAS_SU_DEPTH_PLANE_CNTL, 1);
@@ -5966,6 +6251,14 @@ tu5_draw_state(struct tu_cmd_buffer *cmd, struct tu_cs *cs, bool indexed)
 
    TU5_GROUP(TU5_GROUP_DEPTH_STENCIL, known,
              tu5_emit_depth_stencil(cmd, gcs, prog.fs));
+
+   /* LRZ: inline, what it is depending on the draws before too */
+   uint32_t lrz_cntl = tu5_lrz_draw(cmd, prog.fs, &cmd->state.a5xx_lrz_bcntl);
+   if (lrz_cntl != cmd->state.a5xx_lrz_cntl) {
+      OUT_PKT4(cs, REG_A5XX_GRAS_LRZ_CNTL, 1);
+      OUT_RING(cs, lrz_cntl);
+      cmd->state.a5xx_lrz_cntl = lrz_cntl;
+   }
    tu5_emit_viewport_scissor(cmd, cs);
    if (!same_program) {
       /* with the immediates of the shaders, which it lays out */

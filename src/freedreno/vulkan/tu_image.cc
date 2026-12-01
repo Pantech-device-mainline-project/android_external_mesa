@@ -1040,6 +1040,23 @@ relayout_planes:
       image->lrz_layout.lrz_total_size = 0;
    }
 
+   /* Adreno 5xx: the LRZ of the depth attachments of one sample, see
+    * tu5_lrz_begin()
+    */
+   image->a5xx_lrz_offset = 0;
+   if (tu_is_a5xx(device) && util_format_has_depth(desc) && !plane_layouts &&
+       !TU_DEBUG(NOLRZ) && image->vk.samples == VK_SAMPLE_COUNT_1_BIT &&
+       (image->vk.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
+      struct fdl_lrz_layout l;
+
+      fdl5_lrz_layout_init(&l, image->layout[0].width0,
+                           image->layout[0].height0, 1);
+      image->a5xx_lrz_offset = align64(image->total_size, 4096);
+      image->a5xx_lrz_pitch = l.lrz_pitch;
+      image->a5xx_lrz_height = l.lrz_height;
+      image->total_size = image->a5xx_lrz_offset + l.lrz_total_size;
+   }
+
    if (image->vk.create_flags & VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT) {
       image->subsampled_metadata_offset = align64(image->total_size, 16);
       image->total_size = image->subsampled_metadata_offset +

@@ -636,6 +636,22 @@ struct tu_cmd_state
     */
    bool a5xx_writes;
    bool a5xx_pass_writes;
+   /* The LRZ of the render pass, see tu5_lrz_begin() */
+   struct {
+      /* the depth attachment whose LRZ the draws may use, until one of them
+       * breaks it; the one the render pass clears and flushes
+       */
+      const struct tu_image_view *view, *cleared;
+      float clear_depth;
+      uint8_t dir; /* 0 none yet, 1 LESS-like, 2 GREATER-like */
+      bool fast_clear;
+      bool binning_nowrite;
+      bool color_written;
+   } a5xx_lrz;
+   /* GRAS_LRZ_CNTL as the draw stream last wrote it, ~0 if unknown; as the
+    * binning pass is to have it for the draw
+    */
+   uint32_t a5xx_lrz_cntl, a5xx_lrz_bcntl;
    /* The colour attachments of the subpass, by their index, that are drawn
     * into a copy without UBWC since the subpass reads them as input
     * attachments too, where each copy is and its pitch; and whether a

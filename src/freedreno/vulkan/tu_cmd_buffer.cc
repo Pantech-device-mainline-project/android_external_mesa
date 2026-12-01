@@ -4394,6 +4394,8 @@ tu_cmd_buffer_begin(struct tu_cmd_buffer *cmd_buffer,
    vk_command_buffer_begin(&cmd_buffer->vk, pBeginInfo);
 
    memset(&cmd_buffer->state, 0, sizeof(cmd_buffer->state));
+   /* Adreno 5xx: GRAS_LRZ_CNTL not known, see tu5_lrz_draw() */
+   cmd_buffer->state.a5xx_lrz_cntl = ~0u;
    /* Adreno 5xx: what ran before this command buffer is not known */
    if (tu_is_a5xx(cmd_buffer->device))
       cmd_buffer->state.a5xx_writes = true;
@@ -6460,6 +6462,11 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
             cmd->state.a5xx_binning = false;
             /* nor whether they read the colour attachments */
             tu5_feedback_begin(cmd, &cmd->draw_cs, true);
+            /* nor what they did to the depth: no LRZ after them, and
+             * GRAS_LRZ_CNTL as they left it
+             */
+            tu5_lrz_invalidate(cmd);
+            cmd->state.a5xx_lrz_cntl = ~0u;
          }
 
          result = tu_cs_add_entries(&cmd->draw_cs, &secondary->draw_cs);
@@ -7174,6 +7181,7 @@ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
       tu5_pass_begin_writes(cmd, false);
       cmd->state.a5xx_binning =
          cmd->state.a5xx_gmem && tu5_use_binning(cmd);
+      tu5_lrz_begin(cmd, true);
    }
 
    /* Note: because this is external, any flushes will happen before draw_cs
@@ -7400,10 +7408,15 @@ tu_CmdBeginRendering(VkCommandBuffer commandBuffer,
    cmd->state.a5xx_gmem = false;
    cmd->state.a5xx_binning = false;
    /* a suspended or resumed pass is drawn with others: flush as before */
-   if (tu_is_a5xx(cmd->device))
+   if (tu_is_a5xx(cmd->device)) {
       tu5_pass_begin_writes(cmd, pRenderingInfo->flags &
                                     (VK_RENDERING_RESUMING_BIT |
                                      VK_RENDERING_SUSPENDING_BIT));
+      /* LRZ within one pass: none for those suspended or resumed */
+      tu5_lrz_begin(cmd, !(pRenderingInfo->flags &
+                           (VK_RENDERING_RESUMING_BIT |
+                            VK_RENDERING_SUSPENDING_BIT)));
+   }
 
    cmd->state.renderpass_cache.pending_flush_bits =
       cmd->state.cache.pending_flush_bits;
