@@ -4434,7 +4434,10 @@ tu_AllocateMemory(VkDevice _device,
       /* Dedicated allocations too, which Skia makes of all that is more
        * than half its blocks of 64 KiB: what is not exported, replayable,
        * lazy, mapped in place or reported by its own BO needs no BO of its
-       * own.
+       * own. Nor when the address bindings are reported: a block reported
+       * bound stays when the memory is freed, its binding without the
+       * unbinding the reports must pair it with
+       * (dEQP-VK.memory.address_binding_report.*.buffer_view_*).
        */
       bool suballoc =
          tu_is_a5xx(device) &&
@@ -4442,7 +4445,8 @@ tu_AllocateMemory(VkDevice _device,
          alloc_flags == TU_BO_ALLOC_NO_FLAGS && !export_info && !wsi_info &&
          !(mem_property & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) &&
          !device->vk.enabled_features.memoryMapPlaced &&
-         !device->vk.memory_reports;
+         !device->vk.memory_reports &&
+         !device->vk.enabled_features.reportAddressBinding;
 
       if (suballoc)
          result = tu_mem_suballoc(device, mem, pAllocateInfo->allocationSize,
