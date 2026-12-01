@@ -4562,8 +4562,39 @@ tu5_emit_gmem_clears(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
  * scrolling Settings, all of the screen in 68 tiles, takes the GPU 6.4 ms a
  * frame in GMEM, 4.4 ms in memory. So GMEM only for a few tiles, unless
  * TU_DEBUG=gmem.
+ *
+ * But for the render passes that clear a depth attachment (the 3D ones, not
+ * Skia's, which clears stencil alone), with binning: there the depth tests
+ * and writes stay in GMEM, where in memory they read and write the depth
+ * buffer for every fragment. A full-screen draw behind others costs 0.76
+ * ns a pixel in memory, 0.15 in GMEM; one in front 1.86 and 0.50 (1080x1920,
+ * D24S8, a flat fragment shader).
  */
 #define TU5_GMEM_MAX_TILES 4
+
+/* Whether the render pass clears the depth of a depth attachment of it */
+static bool
+tu5_pass_clears_depth(const struct tu_render_pass *pass)
+{
+   for (uint32_t i = 0; i < pass->subpass_count; i++) {
+      uint32_t a = pass->subpasses[i].depth_stencil_attachment.attachment;
+
+      if (a == VK_ATTACHMENT_UNUSED)
+         continue;
+
+      const struct tu_render_pass_attachment *att = &pass->attachments[a];
+
+      /* the depth formats without stencil keep the clear as the colour bit
+       * (attachment_set_ops())
+       */
+      if (vk_format_has_depth(att->format) &&
+          (vk_format_has_stencil(att->format)
+              ? (att->clear_mask & VK_IMAGE_ASPECT_DEPTH_BIT)
+              : att->clear_mask))
+         return true;
+   }
+   return false;
+}
 
 /* Binning: the tiles of the framebuffer, and how many of them across and
  * down each pipe groups, as the Gallium driver has them (fd_gmem.c)
@@ -4629,7 +4660,8 @@ tu5_use_gmem(struct tu_cmd_buffer *cmd)
        ra->offset.x / tile0.width) *
       (DIV_ROUND_UP(ra->offset.y + ra->extent.height, tile0.height) -
        ra->offset.y / tile0.height);
-   if (tiles > TU5_GMEM_MAX_TILES && !TU_DEBUG(GMEM))
+   if (tiles > TU5_GMEM_MAX_TILES && !TU_DEBUG(GMEM) &&
+       !(tu5_pass_clears_depth(pass) && tu5_use_binning(cmd)))
       return false;
    if (fb->layers > 1 || pass->num_views)
       return false;
