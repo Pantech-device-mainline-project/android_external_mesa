@@ -70,6 +70,7 @@ void tu5_pass_begin_writes(struct tu_cmd_buffer *cmd, bool force);
 void tu5_feedback_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
                         bool dynamic_reads);
 void tu5_feedback_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs);
+void tu5_feedback_secondary(struct tu_cmd_buffer *cmd, struct tu_cs *cs);
 void tu5_lrz_begin(struct tu_cmd_buffer *cmd, bool allowed);
 void tu5_lrz_invalidate(struct tu_cmd_buffer *cmd);
 

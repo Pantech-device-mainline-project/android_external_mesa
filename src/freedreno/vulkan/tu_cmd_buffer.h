@@ -664,6 +664,11 @@ struct tu_cmd_state
    bool a5xx_fb_checked;
    uint64_t a5xx_fb_iova[MAX_RTS];
    uint32_t a5xx_fb_pitch[MAX_RTS];
+   /* The colour attachments of the subpass, by their index, whose images
+    * were decompressed for secondary command buffers and are drawn without
+    * their UBWC flags, see tu5_feedback_secondary()
+    */
+   uint8_t a5xx_fb_raw_mask;
    /* The viewport the draws last wrote, see tu5_emit_viewport_scissor(): it
     * holds while a5xx_vs does
     */

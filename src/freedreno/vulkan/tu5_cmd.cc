@@ -3226,6 +3226,9 @@ tu5_emit_mrt(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t layer)
                                      vk_format_to_pipe_format(iview->vk.format),
                                      iview->vk.base_mip_level,
                                      iview->vk.base_array_layer + layer);
+               /* decompressed, see tu5_feedback_secondary() */
+               if (cmd->state.a5xx_fb_raw_mask & BITFIELD_BIT(i))
+                  surf.flag_iova = 0;
             }
          }
 
@@ -3893,6 +3896,7 @@ tu5_pass_begin_writes(struct tu_cmd_buffer *cmd, bool force)
    cmd->state.a5xx_pass_writes |= cmd->state.a5xx_writes || force;
    cmd->state.a5xx_writes = false;
    cmd->state.a5xx_fb_mask = 0;
+   cmd->state.a5xx_fb_raw_mask = 0;
    cmd->state.a5xx_fb_barrier = false;
    cmd->state.a5xx_fb_checked = false;
 }
@@ -4679,6 +4683,8 @@ tu5_bind_layer(struct tu_cmd_buffer *cmd, struct tu_cs *cs, int rt,
    }
 }
 
+static void tu5_feedback_rebind(struct tu_cmd_buffer *cmd, struct tu_cs *cs);
+
 void
 tu5_clear_attachments(struct tu_cmd_buffer *cmd, uint32_t attachment_count,
                       const VkClearAttachment *attachments,
@@ -4693,6 +4699,9 @@ tu5_clear_attachments(struct tu_cmd_buffer *cmd, uint32_t attachment_count,
     */
    OUT_PKT4(cs, REG_A5XX_RB_SAMPLE_COUNT_CONTROL, 1);
    OUT_RING(cs, 0x1);
+
+   /* the colour attachments cleared, by their index in the subpass */
+   uint32_t cleared = 0;
 
    for (uint32_t i = 0; i < attachment_count; i++) {
       const VkClearAttachment *att = &attachments[i];
@@ -4709,6 +4718,7 @@ tu5_clear_attachments(struct tu_cmd_buffer *cmd, uint32_t attachment_count,
                 VK_ATTACHMENT_UNUSED)
             continue;
          rt = att->colorAttachment;
+         cleared |= BITFIELD_BIT(att->colorAttachment);
       } else if (subpass->depth_stencil_attachment.attachment ==
                  VK_ATTACHMENT_UNUSED) {
          continue;
@@ -4794,6 +4804,17 @@ tu5_clear_attachments(struct tu_cmd_buffer *cmd, uint32_t attachment_count,
 
    OUT_PKT4(cs, REG_A5XX_RB_SAMPLE_COUNT_CONTROL, 1);
    OUT_RING(cs, A5XX_RB_SAMPLE_COUNT_CONTROL_COPY);
+
+   /* Attachments drawn into their copies without UBWC (see
+    * tu5_feedback_begin()) were cleared there, and the draws after read them
+    * as input attachments from the images: back into the images before the
+    * next draw, as after a barrier. The layers past the first were bound to
+    * the images above: the copies again.
+    */
+   if (cmd->state.a5xx_fb_mask & cleared) {
+      cmd->state.a5xx_fb_barrier = true;
+      tu5_feedback_rebind(cmd, cs);
+   }
 }
 
 
@@ -5463,6 +5484,9 @@ tu5_feedback_copy(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t mask,
       struct tu5_surf image =
          tu5_image_surf(iview->image, tu5_view_plane(iview), format,
                         iview->vk.base_mip_level, iview->vk.base_array_layer);
+      /* the texels as they are, see tu5_feedback_secondary() */
+      if (cmd->state.a5xx_fb_raw_mask & BITFIELD_BIT(i))
+         image.flag_iova = 0;
       struct tu5_surf copy =
          tu5_buffer_surf(format, cmd->state.a5xx_fb_iova[i], w, h,
                          cmd->state.a5xx_fb_pitch[i]);
@@ -5542,12 +5566,102 @@ tu5_feedback_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
    tu5_feedback_rebind(cmd, cs);
 }
 
+/* The window the draws are clipped to */
+static void
+tu5_emit_window(struct tu_cs *cs, uint32_t width, uint32_t height)
+{
+   OUT_PKT4(cs, REG_A5XX_GRAS_SC_WINDOW_SCISSOR_TL, 2);
+   OUT_RING(cs, A5XX_GRAS_SC_WINDOW_SCISSOR_TL_X(0) |
+                   A5XX_GRAS_SC_WINDOW_SCISSOR_TL_Y(0));
+   OUT_RING(cs, A5XX_GRAS_SC_WINDOW_SCISSOR_BR_X(width - 1) |
+                   A5XX_GRAS_SC_WINDOW_SCISSOR_BR_Y(height - 1));
+
+   OUT_PKT4(cs, REG_A5XX_RB_RESOLVE_CNTL_1, 2);
+   OUT_RING(cs, A5XX_RB_RESOLVE_CNTL_1_X(0) | A5XX_RB_RESOLVE_CNTL_1_Y(0));
+   OUT_RING(cs, A5XX_RB_RESOLVE_CNTL_2_X(width - 1) |
+                   A5XX_RB_RESOLVE_CNTL_2_Y(height - 1));
+}
+
+/* Before secondary command buffers. They draw into the colour attachments
+ * that they may read as input attachments, and may clear one and then read
+ * it: drawn into a copy, what they clear would not be in the image the input
+ * attachment reads, and nothing comes between the two to copy it there. So
+ * those attachments are decompressed instead: their texels into the copies,
+ * every flag of the images to 0xf (the block as it is: 0 reads as other
+ * texels), the texels back into the images as they are; and the images are
+ * drawn into without the flags until the end of the subpass, which keeps
+ * every block uncompressed for the texture units to read. The flags are of
+ * the whole image: the window is the largest meanwhile, for the copies to be
+ * of all the texels, not those of the render area alone.
+ */
+void
+tu5_feedback_secondary(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+{
+   const struct tu_framebuffer *fb = cmd->state.framebuffer;
+
+   if (!cmd->state.attachments || cmd->state.a5xx_gmem || !fb)
+      return;
+
+   /* the copies of what came before, back into the images */
+   tu5_feedback_end(cmd, cs);
+
+   tu5_emit_window(cs, 16384, 16384);
+   tu5_feedback_begin(cmd, cs, true);
+   uint32_t mask = cmd->state.a5xx_fb_mask;
+
+   if (mask) {
+      const struct tu_subpass *subpass = cmd->state.subpass;
+      /* the flags as rows of 16 KB, the last of a multiple of 64 bytes */
+      const uint32_t row = 16384;
+      /* every block uncompressed */
+      VkClearValue raw = {};
+      raw.color.uint32[0] = 0xffffffff;
+
+      tu5_no_sample_count(cs);
+      u_foreach_bit (i, mask) {
+         const struct tu_image_view *iview =
+            cmd->state.attachments[subpass->color_attachments[i].attachment];
+         const struct tu_image *image = iview->image;
+         const unsigned plane = tu5_view_plane(iview);
+         const struct fdl_layout *layout = &image->layout[plane];
+         uint64_t va = tu_image_plane_iova(image, plane) +
+                       fdl_ubwc_offset(layout, iview->vk.base_mip_level,
+                                       iview->vk.base_array_layer);
+         uint64_t size = layout->ubwc_slices[0].size0;
+
+         while (size) {
+            uint32_t rows = MIN2(MAX2(size / row, 1), 16384);
+            uint32_t width = MIN2(size, row) / 4;
+            struct tu5_surf dst =
+               tu5_buffer_surf(PIPE_FORMAT_R32_UINT, va, width, rows,
+                               align(width * 4, 64));
+
+            tu5_bind_surf(cs, &dst, NULL, 0, 0);
+            tu5_clear_rect(cmd, cs, 0, VK_IMAGE_ASPECT_COLOR_BIT, &raw,
+                           (VkRect2D) { { 0, 0 }, { width, rows } }, width,
+                           rows);
+            va += (uint64_t) rows * width * 4;
+            size -= (uint64_t) rows * width * 4;
+         }
+      }
+      tu5_sample_count(cs);
+
+      cmd->state.a5xx_fb_raw_mask = mask;
+      tu5_feedback_copy(cmd, cs, mask, true);
+      cmd->state.a5xx_fb_mask = 0;
+   }
+
+   tu5_emit_window(cs, fb->width, fb->height);
+   tu5_feedback_rebind(cmd, cs);
+}
+
 /* At the end of the subpass, or of a part of a suspended render pass */
 void
 tu5_feedback_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
 {
    cmd->state.a5xx_fb_barrier = false;
    cmd->state.a5xx_fb_checked = false;
+   cmd->state.a5xx_fb_raw_mask = 0;
    if (!cmd->state.a5xx_fb_mask)
       return;
 

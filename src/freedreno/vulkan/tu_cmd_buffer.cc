@@ -6460,8 +6460,10 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
             cmd->state.a5xx_vs = cmd->state.a5xx_fs = NULL;
             /* nor are its draws in the binning pass: every tile draws all */
             cmd->state.a5xx_binning = false;
-            /* nor whether they read the colour attachments */
-            tu5_feedback_begin(cmd, &cmd->draw_cs, true);
+            /* nor whether they read the colour attachments, see
+             * tu5_feedback_secondary()
+             */
+            tu5_feedback_secondary(cmd, &cmd->draw_cs);
             /* nor what they did to the depth: no LRZ after them, and
              * GRAS_LRZ_CNTL as they left it
              */
