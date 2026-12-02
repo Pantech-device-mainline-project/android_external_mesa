@@ -845,6 +845,53 @@ ir3_nir_lower_subgroups_of_one(nir_shader *s)
                                      nir_metadata_control_flow, NULL);
 }
 
+/* a5xx takes the level of a sample with explicit gradients (sam.grad) once
+ * for the four invocations of a quad, from the gradients of one of them. In
+ * a fragment shader those are the pixels of a 2x2 quad, their gradients
+ * alike; in a compute shader four invocations one after the other, whose
+ * gradients may differ as much as they will: there each samples alone, one
+ * invocation of the four at a time.
+ */
+static bool
+a5xx_txd_by_invocation(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   if (tex->op != nir_texop_txd)
+      return false;
+
+   b->cursor = nir_before_instr(&tex->instr);
+
+   /* the invocations go to the quads in the order of their index */
+   nir_def *id = nir_load_local_invocation_id(b);
+   nir_def *size = b->shader->info.workgroup_size_variable
+                      ? nir_load_workgroup_size(b)
+                      : nir_imm_ivec3(b, b->shader->info.workgroup_size[0],
+                                      b->shader->info.workgroup_size[1],
+                                      b->shader->info.workgroup_size[2]);
+   nir_def *index = nir_iadd(
+      b, nir_channel(b, id, 0),
+      nir_imul(b, nir_channel(b, size, 0),
+               nir_iadd(b, nir_channel(b, id, 1),
+                        nir_imul(b, nir_channel(b, size, 1),
+                                 nir_channel(b, id, 2)))));
+   nir_def *lane = nir_iand_imm(b, index, 3);
+   nir_def *res = nir_undef(b, tex->def.num_components, tex->def.bit_size);
+
+   for (unsigned i = 0; i < 4; i++) {
+      nir_push_if(b, nir_ieq_imm(b, lane, i));
+      nir_tex_instr *t =
+         nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
+      /* to stay in its branch, apart from the other three */
+      t->can_speculate = false;
+      t->backend_flags = i;
+      nir_builder_instr_insert(b, &t->instr);
+      nir_pop_if(b, NULL);
+      res = nir_if_phi(b, &t->def, res);
+   }
+
+   nir_def_replace(&tex->def, res);
+   return true;
+}
+
 void
 ir3_finalize_nir(struct ir3_compiler *compiler,
                  const struct ir3_shader_nir_options *options,
@@ -858,6 +905,11 @@ ir3_finalize_nir(struct ir3_compiler *compiler,
       .lower_invalid_implicit_lod = true,
       .lower_index_to_offset = true,
    };
+
+   if (compiler->gen == 5 && s->info.stage == MESA_SHADER_COMPUTE) {
+      NIR_PASS(_, s, nir_shader_tex_pass, a5xx_txd_by_invocation,
+               nir_metadata_none, NULL);
+   }
 
    if (compiler->gen >= 4) {
       /* a4xx seems to have *no* sam.p */
