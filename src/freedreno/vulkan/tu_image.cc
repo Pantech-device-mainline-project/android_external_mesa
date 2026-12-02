@@ -14,6 +14,7 @@
 #include "util/format/u_format.h"
 #include "util/u_debug.h"
 #include "vk_android.h"
+#include "vk_common_entrypoints.h"
 #include "vk_debug_utils.h"
 #include "vk_util.h"
 #include "vk_ycbcr_conversion.h"
@@ -30,6 +31,11 @@
 #include "tu_formats.h"
 #include "tu_lrz.h"
 #include "tu_rmv.h"
+
+#if DETECT_OS_ANDROID
+#include <hardware/gralloc.h>
+#include <hardware/gralloc1.h>
+#endif
 #include "tu_subsampled_image.h"
 #include "tu_wsi.h"
 
@@ -590,6 +596,24 @@ tu5_tileable_views_only(const VkImageCreateInfo *pCreateInfo)
    return true;
 }
 
+/* a5xx: whether UBWC can be for an image of the format with the usage (see
+ * fdl5_layout()): colour formats of 32 bits a texel that blend, which the
+ * shaders do not store to
+ */
+static bool
+tu5_ubwc_format_usage(VkFormat vk_format, VkImageUsageFlags usage)
+{
+   enum pipe_format f = vk_format_to_pipe_format(vk_format);
+
+   return !vk_format_is_depth_or_stencil(vk_format) &&
+          !util_format_is_compressed(f) &&
+          util_format_get_blocksize(f) == 4 &&
+          tu5_format_color_supported(f) &&
+          !util_format_is_snorm(f) && !util_format_is_float(f) &&
+          !(usage & (VK_IMAGE_USAGE_STORAGE_BIT |
+                     VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT));
+}
+
 template <chip CHIP>
 VkResult
 tu_image_init(struct tu_device *device, struct tu_image *image,
@@ -787,13 +811,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
          image->vk.mip_levels == 1 && image->vk.array_layers == 1 &&
          image->vk.samples == VK_SAMPLE_COUNT_1_BIT &&
          tu6_plane_count(image->vk.format) == 1 &&
-         !vk_format_is_depth_or_stencil(image->vk.format) &&
-         !util_format_is_compressed(f) &&
-         util_format_get_blocksize(f) == 4 &&
-         tu5_format_color_supported(f) &&
-         !util_format_is_snorm(f) && !util_format_is_float(f) &&
-         !(image->vk.usage & (VK_IMAGE_USAGE_STORAGE_BIT |
-                              VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT));
+         tu5_ubwc_format_usage(image->vk.format, image->vk.usage);
 
       /* A buffer gralloc made with UBWC (minigbm: the flags first, as
        * fdl5_layout() has them): as it is, or not at all.
@@ -1946,3 +1964,43 @@ tu_bind_sparse_image(struct tu_device *device, void *submit,
    }
 }
 
+#if DETECT_OS_ANDROID
+/* a5xx: gralloc (minigbm) makes the buffers of the swapchain with UBWC when
+ * it may; for an image UBWC cannot be for, a buffer read by the CPU too,
+ * which it makes linear (dEQP-VK.wsi.android.swapchain.*.image_usage, with
+ * VK_IMAGE_USAGE_STORAGE_BIT).
+ */
+VKAPI_ATTR VkResult VKAPI_CALL
+tu_GetSwapchainGrallocUsageANDROID(VkDevice _device, VkFormat format,
+                                   VkImageUsageFlags imageUsage,
+                                   int *grallocUsage)
+{
+   VK_FROM_HANDLE(tu_device, device, _device);
+   VkResult result = vk_common_GetSwapchainGrallocUsageANDROID(
+      _device, format, imageUsage, grallocUsage);
+
+   if (result == VK_SUCCESS && tu_is_a5xx(device) &&
+       !tu5_ubwc_format_usage(format, imageUsage))
+      *grallocUsage |= GRALLOC_USAGE_SW_READ_RARELY;
+
+   return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+tu_GetSwapchainGrallocUsage2ANDROID(
+   VkDevice _device, VkFormat format, VkImageUsageFlags imageUsage,
+   VkSwapchainImageUsageFlagsANDROID swapchainImageUsage,
+   uint64_t *grallocConsumerUsage, uint64_t *grallocProducerUsage)
+{
+   VK_FROM_HANDLE(tu_device, device, _device);
+   VkResult result = vk_common_GetSwapchainGrallocUsage2ANDROID(
+      _device, format, imageUsage, swapchainImageUsage, grallocConsumerUsage,
+      grallocProducerUsage);
+
+   if (result == VK_SUCCESS && tu_is_a5xx(device) &&
+       !tu5_ubwc_format_usage(format, imageUsage))
+      *grallocConsumerUsage |= GRALLOC1_CONSUMER_USAGE_CPU_READ;
+
+   return result;
+}
+#endif
