@@ -3892,6 +3892,8 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    if (device->a5xx_vsc_bo)
       tu_bo_finish(device, device->a5xx_vsc_bo);
    mtx_destroy(&device->a5xx_vsc_mutex);
+   if (tu_is_a5xx(device))
+      tu5_free_rect_programs(device);
    tu_bo_finish(device, device->global_bo);
 
    for (unsigned i = 0; i < ARRAY_SIZE(device->mem_blocks); i++) {

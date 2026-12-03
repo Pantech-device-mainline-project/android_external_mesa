@@ -3371,6 +3371,162 @@ tu5_emit_msaa(struct tu_cs *cs, VkSampleCountFlagBits vk_samples)
    tu5_emit_msaa2(cs, vk_samples, vk_samples);
 }
 
+/* The programs baked: what tu5_program_emit() and the immediates of the
+ * shaders write for a pair of shaders depends on the shaders alone, so it is
+ * written once, the first time the pair draws, and the draws after it point
+ * their group at it (or, in the binning pass, copy it). Written out for each
+ * change of the program, it was a quarter of the time of the driver in the
+ * render thread of the UI.
+ *
+ * Kept with the fragment shader, for the first vertex shaders it is drawn
+ * with, which it references; the binning pass with its vertex shader; the
+ * rectangles of the clears and the blits with the device.
+ */
+struct tu5_baked_program {
+   /* NULL for the binning pass */
+   struct tu_shader *vs;
+   /* where the GPU reads it, except for the binning pass */
+   struct tu_suballoc_bo bo;
+   unsigned max_loc;
+   uint32_t dwords;
+   /* for the binning pass, which writes it inline */
+   uint32_t data[];
+};
+
+static struct tu5_baked_program *
+tu5_bake_program(struct tu_cmd_buffer *cmd, struct tu5_program *prog,
+                 struct tu_shader *vs, bool inline_data, bool immediates)
+{
+   struct tu_device *dev = cmd->device;
+   uint32_t *buf = cmd->a5xx_groups->scratch;
+   struct tu_cs scratch;
+
+   tu5_group_begin(cmd, &scratch, buf);
+   tu5_program_emit(&scratch, prog);
+   if (immediates) {
+      tu5_emit_immediates(&scratch, prog->vs);
+      if (!prog->binning_pass)
+         tu5_emit_immediates(&scratch, prog->fs);
+   }
+   uint32_t dwords = scratch.cur - buf;
+   if (!dwords)
+      return NULL;
+
+   struct tu5_baked_program *b = (struct tu5_baked_program *)
+      vk_zalloc(&dev->vk.alloc,
+                sizeof(*b) + (inline_data ? dwords * sizeof(uint32_t) : 0), 8,
+                VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+   if (!b)
+      return NULL;
+
+   b->dwords = dwords;
+   b->max_loc = prog->max_loc;
+   if (inline_data) {
+      memcpy(b->data, buf, dwords * sizeof(uint32_t));
+   } else {
+      pthread_mutex_lock(&dev->pipeline_mutex);
+      VkResult result = tu_suballoc_bo_alloc(&b->bo, &dev->pipeline_suballoc,
+                                             dwords * sizeof(uint32_t), 64);
+      pthread_mutex_unlock(&dev->pipeline_mutex);
+      if (result != VK_SUCCESS) {
+         vk_free(&dev->vk.alloc, b);
+         return NULL;
+      }
+      memcpy(tu_suballoc_bo_map(&b->bo), buf, dwords * sizeof(uint32_t));
+      b->vs = vs;
+      vk_pipeline_cache_object_ref(&vs->base);
+   }
+   return b;
+}
+
+static void
+tu5_free_baked_program(struct tu_device *dev, struct tu5_baked_program *b)
+{
+   if (!b)
+      return;
+   if (b->vs) {
+      pthread_mutex_lock(&dev->pipeline_mutex);
+      tu_suballoc_bo_free(&dev->pipeline_suballoc, &b->bo);
+      pthread_mutex_unlock(&dev->pipeline_mutex);
+      vk_pipeline_cache_object_unref(&dev->vk, &b->vs->base);
+   }
+   vk_free(&dev->vk.alloc, b);
+}
+
+void
+tu5_free_baked_programs(struct tu_device *dev, struct tu_shader *shader)
+{
+   for (unsigned i = 0; i < TU5_BAKED_PROGRAMS; i++)
+      tu5_free_baked_program(dev, shader->a5xx_programs[i]);
+   tu5_free_baked_program(dev, shader->a5xx_binning_program);
+}
+
+void
+tu5_free_rect_programs(struct tu_device *dev)
+{
+   for (unsigned i = 0; i < GLOBAL_SH_COUNT; i++)
+      tu5_free_baked_program(dev, dev->a5xx_rect_programs[i]);
+}
+
+/* The program of the vertex and fragment shaders bound baked, or NULL: then
+ * it is to be written out as it was.
+ */
+static const struct tu5_baked_program *
+tu5_baked_program(struct tu_cmd_buffer *cmd, struct tu5_program *prog)
+{
+   struct tu_shader *vs =
+      (struct tu_shader *) cmd->state.shaders[MESA_SHADER_VERTEX];
+   struct tu_shader *fs =
+      (struct tu_shader *) cmd->state.shaders[MESA_SHADER_FRAGMENT];
+   unsigned slot = TU5_BAKED_PROGRAMS;
+
+   for (unsigned i = 0; i < TU5_BAKED_PROGRAMS; i++) {
+      struct tu5_baked_program *b =
+         (struct tu5_baked_program *) p_atomic_read(&fs->a5xx_programs[i]);
+      if (!b) {
+         slot = i;
+         break;
+      }
+      if (b->vs == vs)
+         return b;
+   }
+   if (slot == TU5_BAKED_PROGRAMS)
+      return NULL;
+
+   struct tu5_baked_program *b = tu5_bake_program(cmd, prog, vs, false, true);
+   if (!b)
+      return NULL;
+   /* another thread baked one into the slot first */
+   if (p_atomic_cmpxchg(&fs->a5xx_programs[slot],
+                        (struct tu5_baked_program *) NULL, b) != NULL) {
+      tu5_free_baked_program(cmd->device, b);
+      return NULL;
+   }
+   return b;
+}
+
+/* That of the binning pass, which depends on the vertex shader alone */
+static const struct tu5_baked_program *
+tu5_baked_binning_program(struct tu_cmd_buffer *cmd, struct tu5_program *prog)
+{
+   struct tu_shader *vs =
+      (struct tu_shader *) cmd->state.shaders[MESA_SHADER_VERTEX];
+   struct tu5_baked_program *b =
+      (struct tu5_baked_program *) p_atomic_read(&vs->a5xx_binning_program);
+
+   if (b)
+      return b;
+   b = tu5_bake_program(cmd, prog, NULL, true, true);
+   if (!b)
+      return NULL;
+   if (p_atomic_cmpxchg(&vs->a5xx_binning_program,
+                        (struct tu5_baked_program *) NULL, b) != NULL) {
+      tu5_free_baked_program(cmd->device, b);
+      return NULL;
+   }
+   return b;
+}
+
 /* A rectangle drawn with the internal shaders, for the clears and the blits.
  * a5xx gets these as a triangle strip of four vertices through the usual
  * viewport transform: see build_rect5_vs_shader().
@@ -3491,7 +3647,26 @@ tu5_draw_rect(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
    OUT_RING(cs, A5XX_GRAS_CL_VPORT_ZOFFSET_0(0.0f));
    OUT_RING(cs, A5XX_GRAS_CL_VPORT_ZSCALE_0(1.0f));
 
-   tu5_program_emit(cs, &prog);
+   /* baked, as the programs of the draws (the immediates are below) */
+   struct tu5_baked_program *baked = (struct tu5_baked_program *)
+      p_atomic_read(&cmd->device->a5xx_rect_programs[d->fs]);
+   if (!baked) {
+      baked = tu5_bake_program(cmd, &prog, NULL, true, false);
+      if (baked &&
+          p_atomic_cmpxchg(&cmd->device->a5xx_rect_programs[d->fs],
+                           (struct tu5_baked_program *) NULL, baked) != NULL) {
+         tu5_free_baked_program(cmd->device, baked);
+         baked = (struct tu5_baked_program *)
+            p_atomic_read(&cmd->device->a5xx_rect_programs[d->fs]);
+      }
+   }
+   if (baked) {
+      tu_cs_reserve(cs, baked->dwords);
+      tu_cs_emit_array(cs, baked->data, baked->dwords);
+      prog.max_loc = baked->max_loc;
+   } else {
+      tu5_program_emit(cs, &prog);
+   }
 
    /* rasterizer */
    OUT_PKT4(cs, REG_A5XX_GRAS_SU_CNTL, 1);
@@ -6277,152 +6452,6 @@ tu5_emit_blend(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
                    A5XX_SP_FS_OUTPUT_CNTL_DEPTH_REGID(posz_regid) |
                    A5XX_SP_FS_OUTPUT_CNTL_SAMPLEMASK_REGID(
                       ir3_find_output_regid(fp, FRAG_RESULT_SAMPLE_MASK)));
-}
-
-/* The programs baked: what tu5_program_emit() and the immediates of the
- * shaders write for a pair of shaders depends on the shaders alone, so it is
- * written once, the first time the pair draws, and the draws after it point
- * their group at it (or, in the binning pass, copy it). Written out for each
- * change of the program, it was a quarter of the time of the driver in the
- * render thread of the UI.
- *
- * Kept with the fragment shader, for the first vertex shaders it is drawn
- * with, which it references; the binning pass with its vertex shader.
- */
-struct tu5_baked_program {
-   /* NULL for the binning pass */
-   struct tu_shader *vs;
-   /* where the GPU reads it, except for the binning pass */
-   struct tu_suballoc_bo bo;
-   unsigned max_loc;
-   uint32_t dwords;
-   /* for the binning pass, which writes it inline */
-   uint32_t data[];
-};
-
-static struct tu5_baked_program *
-tu5_bake_program(struct tu_cmd_buffer *cmd, struct tu5_program *prog,
-                 struct tu_shader *vs, bool inline_data)
-{
-   struct tu_device *dev = cmd->device;
-   uint32_t *buf = cmd->a5xx_groups->scratch;
-   struct tu_cs scratch;
-
-   tu5_group_begin(cmd, &scratch, buf);
-   tu5_program_emit(&scratch, prog);
-   tu5_emit_immediates(&scratch, prog->vs);
-   if (!prog->binning_pass)
-      tu5_emit_immediates(&scratch, prog->fs);
-   uint32_t dwords = scratch.cur - buf;
-   if (!dwords)
-      return NULL;
-
-   struct tu5_baked_program *b = (struct tu5_baked_program *)
-      vk_zalloc(&dev->vk.alloc,
-                sizeof(*b) + (inline_data ? dwords * sizeof(uint32_t) : 0), 8,
-                VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
-   if (!b)
-      return NULL;
-
-   b->dwords = dwords;
-   b->max_loc = prog->max_loc;
-   if (inline_data) {
-      memcpy(b->data, buf, dwords * sizeof(uint32_t));
-   } else {
-      pthread_mutex_lock(&dev->pipeline_mutex);
-      VkResult result = tu_suballoc_bo_alloc(&b->bo, &dev->pipeline_suballoc,
-                                             dwords * sizeof(uint32_t), 64);
-      pthread_mutex_unlock(&dev->pipeline_mutex);
-      if (result != VK_SUCCESS) {
-         vk_free(&dev->vk.alloc, b);
-         return NULL;
-      }
-      memcpy(tu_suballoc_bo_map(&b->bo), buf, dwords * sizeof(uint32_t));
-      b->vs = vs;
-      vk_pipeline_cache_object_ref(&vs->base);
-   }
-   return b;
-}
-
-static void
-tu5_free_baked_program(struct tu_device *dev, struct tu5_baked_program *b)
-{
-   if (!b)
-      return;
-   if (b->vs) {
-      pthread_mutex_lock(&dev->pipeline_mutex);
-      tu_suballoc_bo_free(&dev->pipeline_suballoc, &b->bo);
-      pthread_mutex_unlock(&dev->pipeline_mutex);
-      vk_pipeline_cache_object_unref(&dev->vk, &b->vs->base);
-   }
-   vk_free(&dev->vk.alloc, b);
-}
-
-void
-tu5_free_baked_programs(struct tu_device *dev, struct tu_shader *shader)
-{
-   for (unsigned i = 0; i < TU5_BAKED_PROGRAMS; i++)
-      tu5_free_baked_program(dev, shader->a5xx_programs[i]);
-   tu5_free_baked_program(dev, shader->a5xx_binning_program);
-}
-
-/* The program of the vertex and fragment shaders bound baked, or NULL: then
- * it is to be written out as it was.
- */
-static const struct tu5_baked_program *
-tu5_baked_program(struct tu_cmd_buffer *cmd, struct tu5_program *prog)
-{
-   struct tu_shader *vs =
-      (struct tu_shader *) cmd->state.shaders[MESA_SHADER_VERTEX];
-   struct tu_shader *fs =
-      (struct tu_shader *) cmd->state.shaders[MESA_SHADER_FRAGMENT];
-   unsigned slot = TU5_BAKED_PROGRAMS;
-
-   for (unsigned i = 0; i < TU5_BAKED_PROGRAMS; i++) {
-      struct tu5_baked_program *b =
-         (struct tu5_baked_program *) p_atomic_read(&fs->a5xx_programs[i]);
-      if (!b) {
-         slot = i;
-         break;
-      }
-      if (b->vs == vs)
-         return b;
-   }
-   if (slot == TU5_BAKED_PROGRAMS)
-      return NULL;
-
-   struct tu5_baked_program *b = tu5_bake_program(cmd, prog, vs, false);
-   if (!b)
-      return NULL;
-   /* another thread baked one into the slot first */
-   if (p_atomic_cmpxchg(&fs->a5xx_programs[slot],
-                        (struct tu5_baked_program *) NULL, b) != NULL) {
-      tu5_free_baked_program(cmd->device, b);
-      return NULL;
-   }
-   return b;
-}
-
-/* That of the binning pass, which depends on the vertex shader alone */
-static const struct tu5_baked_program *
-tu5_baked_binning_program(struct tu_cmd_buffer *cmd, struct tu5_program *prog)
-{
-   struct tu_shader *vs =
-      (struct tu_shader *) cmd->state.shaders[MESA_SHADER_VERTEX];
-   struct tu5_baked_program *b =
-      (struct tu5_baked_program *) p_atomic_read(&vs->a5xx_binning_program);
-
-   if (b)
-      return b;
-   b = tu5_bake_program(cmd, prog, NULL, true);
-   if (!b)
-      return NULL;
-   if (p_atomic_cmpxchg(&vs->a5xx_binning_program,
-                        (struct tu5_baked_program *) NULL, b) != NULL) {
-      tu5_free_baked_program(cmd->device, b);
-      return NULL;
-   }
-   return b;
 }
 
 /* Binning: the state of a draw for the binning pass, which runs its vertex

@@ -112,6 +112,7 @@ bool tu5_use_binning(struct tu_cmd_buffer *cmd);
 
 /* The programs baked for the shaders, see tu5_baked_program() */
 void tu5_free_baked_programs(struct tu_device *dev, struct tu_shader *shader);
+void tu5_free_rect_programs(struct tu_device *dev);
 
 /* Multiview */
 uint32_t tu5_views(const struct tu_cmd_buffer *cmd);

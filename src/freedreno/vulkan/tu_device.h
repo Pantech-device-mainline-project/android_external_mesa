@@ -357,6 +357,10 @@ struct tu_device
    struct tu_bo *a5xx_vsc_bo;
    bool a5xx_vsc_failed;
    mtx_t a5xx_vsc_mutex;
+   /* Adreno 5xx: the programs of the rectangles drawn with the internal
+    * shaders, by fragment shader, see tu5_draw_rect()
+    */
+   struct tu5_baked_program *a5xx_rect_programs[GLOBAL_SH_COUNT];
    /* Adreno 5xx: where the built-in border colors packed for the 4444
     * formats with alpha in the low bits begin, see TU5_TEX_FLAG_ALPHA_LOW
     */
