@@ -80,7 +80,11 @@ cs_program_emit(struct fd_context *ctx, struct fd_ringbuffer *ring, struct ir3_s
                      A5XX_HLSQ_CS_CNTL_0_UNK0(regid(63, 0)) |
                      A5XX_HLSQ_CS_CNTL_0_UNK1(regid(63, 0)) |
                      A5XX_HLSQ_CS_CNTL_0_LOCALIDREGID(local_invocation_id));
-   OUT_RING(ring, 0x1); /* HLSQ_CS_CNTL_1 */
+   /* 0 as the stock driver has it: with 1 the GPU hangs now and then in a
+    * dispatch of 16x16 workgroups of 16x16 invocations that sample a texture
+    * and store to an image (3DMark Sling Shot Extreme, within 20 seconds)
+    */
+   OUT_RING(ring, 0x0); /* HLSQ_CS_CNTL_1 */
 
    if (instrlen > 0)
       fd5_emit_shader(ring, v);
