@@ -4204,11 +4204,15 @@ tu_memory_emit_report(struct tu_device *device,
                                 (uintptr_t)(mem), /* heap_index */ 0);
 }
 
-/* Adreno 5xx: allocations up to this size are cut out of blocks of the
- * other size, which are freed again when empty unless the last one.
+/* Adreno 5xx: allocations up to this size are cut out of blocks, which are
+ * freed again when empty unless the last one. The first block of a memory
+ * type is the smallest, and each next one twice the size of the one before
+ * up to the largest: a type little is taken of keeps little, as the pages
+ * of a block are all in memory once it is made.
  */
 #define TU_MEM_SUBALLOC_MAX (384 * 1024)
-#define TU_MEM_BLOCK_SIZE (4 * 1024 * 1024)
+#define TU_MEM_BLOCK_MIN_SIZE (512 * 1024)
+#define TU_MEM_BLOCK_MAX_SIZE (4 * 1024 * 1024)
 /* what images need of their memory, see fdl5 base_align */
 #define TU_MEM_SUBALLOC_ALIGN 4096
 /* util_vma_heap gives 0 for failure: the offsets start above it */
@@ -4243,13 +4247,16 @@ tu_mem_suballoc(struct tu_device *device, struct tu_device_memory *mem,
    }
 
    if (!found) {
+      unsigned count = list_length(&device->mem_blocks[type]);
+      uint64_t block_size =
+         count < 3 ? TU_MEM_BLOCK_MIN_SIZE << count : TU_MEM_BLOCK_MAX_SIZE;
       struct tu_mem_block *block = (struct tu_mem_block *)
          vk_zalloc(&device->vk.alloc, sizeof(*block), 8,
                    VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
       VkResult result = VK_ERROR_OUT_OF_HOST_MEMORY;
       if (block)
          result = tu_bo_init_new_explicit_iova(
-            device, NULL, &block->bo, TU_MEM_BLOCK_SIZE, 0,
+            device, NULL, &block->bo, block_size, 0,
             device->physical_device->memory.types[type], TU_BO_ALLOC_NO_FLAGS,
             NULL, "vkAllocateMemory() block");
       if (result != VK_SUCCESS) {
@@ -4259,10 +4266,13 @@ tu_mem_suballoc(struct tu_device *device, struct tu_device_memory *mem,
          return vk_error(device, result);
       }
 
-      util_vma_heap_init(&block->heap, TU_MEM_BLOCK_BASE, TU_MEM_BLOCK_SIZE);
+      util_vma_heap_init(&block->heap, TU_MEM_BLOCK_BASE, block_size);
       /* the lowest offsets first, for the block to empty from the top */
       block->heap.alloc_high = false;
-      list_add(&block->link, &device->mem_blocks[type]);
+      /* After the older ones, which are filled first: the newer, larger
+       * blocks are the ones to empty and go once less is taken.
+       */
+      list_addtail(&block->link, &device->mem_blocks[type]);
 
       offset = util_vma_heap_alloc(&block->heap, aligned,
                                    TU_MEM_SUBALLOC_ALIGN);
