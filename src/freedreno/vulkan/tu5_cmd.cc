@@ -4227,8 +4227,32 @@ tu5_blit_rect(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
 static void
 tu5_blit_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
 {
+   if (cmd->state.a5xx_blit_open)
+      return;
    tu5_sysmem_begin(cmd, cs, 16384, 16384);
    tu5_no_sample_count(cs);
+   cmd->state.a5xx_blit_open = cmd->state.a5xx_blit_batch;
+}
+
+static void
+tu5_blit_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+{
+   if (!cmd->state.a5xx_blit_batch)
+      tu5_sysmem_end(cmd, cs);
+}
+
+/* The regions of one copy or blit command go out between one begin and one
+ * end: the begin waits for idle and flushes the caches, and what a region
+ * reads cannot be what another one writes (their sources and their
+ * destinations do not overlap).
+ */
+void
+tu5_blit_batch(struct tu_cmd_buffer *cmd, bool begin)
+{
+   if (!begin && cmd->state.a5xx_blit_open)
+      tu5_sysmem_end(cmd, &cmd->cs);
+   cmd->state.a5xx_blit_batch = begin;
+   cmd->state.a5xx_blit_open = false;
 }
 
 /* Texels are copied as unsigned integers of their size, for the bits to come
@@ -4434,7 +4458,7 @@ tu5_copy_buffer_image(struct tu_cmd_buffer *cmd, struct tu_buffer *buffer,
                            DIV_ROUND_UP(info->imageExtent.height, bh),
                            to_buffer, keep_mask, buf_format, swiz);
    }
-   tu5_sysmem_end(cmd, cs);
+   tu5_blit_end(cmd, cs);
 }
 
 void
@@ -4523,7 +4547,7 @@ tu5_copy_image(struct tu_cmd_buffer *cmd, struct tu_image *src_image,
       tu5_blit_rect(cmd, cs, &dst, rect, &src, sx, sy, sx + w, sy + h, false,
                     dst_keep);
    }
-   tu5_sysmem_end(cmd, cs);
+   tu5_blit_end(cmd, cs);
 }
 
 /* Colour formats only: the depth and stencil formats have no
@@ -4619,7 +4643,7 @@ tu5_blit_image(struct tu_cmd_buffer *cmd, struct tu_image *src_image,
       tu5_blit_rect(cmd, cs, &dst, rect, &src, s0, t0, s1, t1,
                     filter == VK_FILTER_LINEAR, 0);
    }
-   tu5_sysmem_end(cmd, cs);
+   tu5_blit_end(cmd, cs);
 }
 
 /* The resolves: what is not filtered, the integers, takes the first sample */
@@ -4667,7 +4691,7 @@ tu5_resolve_image(struct tu_cmd_buffer *cmd, struct tu_image *src_image,
                     info->srcOffset.y + info->extent.height, false, 0,
                     tu5_resolve_fs(src_format, src.samples));
    }
-   tu5_sysmem_end(cmd, cs);
+   tu5_blit_end(cmd, cs);
 }
 
 /* The resolve of an attachment into another at the end of a subpass, in the
@@ -4793,7 +4817,7 @@ tu5_copy_buffer(struct tu_cmd_buffer *cmd, uint64_t dst_va, uint64_t src_va,
       dst_va += width;
       size -= width;
    }
-   tu5_sysmem_end(cmd, cs);
+   tu5_blit_end(cmd, cs);
 }
 
 /* vkCmdFillBuffer(): the offset and the size are multiples of four */
@@ -4823,7 +4847,7 @@ tu5_fill_buffer(struct tu_cmd_buffer *cmd, uint64_t dst_va, uint64_t size,
       dst_va += width * 4;
       dwords -= width;
    }
-   tu5_sysmem_end(cmd, cs);
+   tu5_blit_end(cmd, cs);
 }
 
 /* vkCmdClearAttachments(), in the draw stream of the render pass */

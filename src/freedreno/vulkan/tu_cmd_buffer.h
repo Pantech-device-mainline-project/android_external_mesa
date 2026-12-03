@@ -629,6 +629,10 @@ struct tu_cmd_state
    const struct tu_shader *a5xx_vs, *a5xx_fs;
    /* whether the draw that wrote the groups last was indexed */
    bool a5xx_indexed;
+   /* the regions of a copy or blit command in one begin and end, see
+    * tu5_blit_batch()
+    */
+   bool a5xx_blit_batch, a5xx_blit_open;
    unsigned a5xx_max_loc;
    /* Whether shaders may have written through UCHE since its lines last went
     * out to memory (CACHE_FLUSH_TS), which a fill, clear, copy or the

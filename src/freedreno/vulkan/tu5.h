@@ -102,6 +102,9 @@ void tu5_pack_border_color(void *entry, const VkClearColorValue *val,
 void tu5_pack_border_color_format(void *entry, const VkClearColorValue *val,
                                   bool is_int, VkFormat format);
 
+/* The regions of a copy or a blit command, between these */
+void tu5_blit_batch(struct tu_cmd_buffer *cmd, bool begin);
+
 /* GMEM */
 bool tu5_use_gmem(struct tu_cmd_buffer *cmd);
 

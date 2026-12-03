@@ -2690,6 +2690,8 @@ tu_CmdBlitImage2(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(tu_image, src_image, pBlitImageInfo->srcImage);
    VK_FROM_HANDLE(tu_image, dst_image, pBlitImageInfo->dstImage);
 
+   if (tu_is_a5xx(cmd->device))
+      tu5_blit_batch(cmd, true);
    for (uint32_t i = 0; i < pBlitImageInfo->regionCount; ++i) {
       /* can't blit both depth and stencil at once with D32_S8
        * TODO: more advanced 3D blit path to support it instead?
@@ -2707,6 +2709,9 @@ tu_CmdBlitImage2(VkCommandBuffer commandBuffer,
       tu6_blit_image<CHIP>(cmd, src_image, dst_image, pBlitImageInfo->pRegions + i,
                      pBlitImageInfo->filter);
    }
+
+   if (tu_is_a5xx(cmd->device))
+      tu5_blit_batch(cmd, false);
 
    if (dst_image->lrz_layout.lrz_total_size) {
       tu_disable_lrz<CHIP>(cmd, &cmd->cs, dst_image);
@@ -2871,9 +2876,14 @@ tu_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
 
    trace_start_copy_buffer_to_image(&cmd->trace, &cmd->cs, cmd, dst_image->vk.format);
 
+   if (tu_is_a5xx(cmd->device))
+      tu5_blit_batch(cmd, true);
    for (unsigned i = 0; i < pCopyBufferToImageInfo->regionCount; ++i)
       tu_copy_buffer_to_image<CHIP>(cmd, src_buffer, dst_image,
                               pCopyBufferToImageInfo->pRegions + i);
+
+   if (tu_is_a5xx(cmd->device))
+      tu5_blit_batch(cmd, false);
 
    if (dst_image->lrz_layout.lrz_total_size) {
       tu_disable_lrz<CHIP>(cmd, &cmd->cs, dst_image);
@@ -3084,10 +3094,15 @@ tu_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
    trace_start_copy_image_to_buffer(&cmd->trace, &cmd->cs, cmd, src_image->vk.format);
 
    bool unaligned_store = false;
+   if (tu_is_a5xx(cmd->device))
+      tu5_blit_batch(cmd, true);
    for (unsigned i = 0; i < pCopyImageToBufferInfo->regionCount; ++i)
       tu_copy_image_to_buffer<CHIP>(cmd, src_image, dst_buffer,
                               pCopyImageToBufferInfo->pRegions + i,
                               &unaligned_store);
+
+   if (tu_is_a5xx(cmd->device))
+      tu5_blit_batch(cmd, false);
 
    after_buffer_unaligned_buffer_store<CHIP>(cmd, unaligned_store);
 
@@ -3452,6 +3467,8 @@ tu_CmdCopyImage2(VkCommandBuffer commandBuffer,
    trace_start_copy_image(&cmd->trace, &cmd->cs, cmd, src_image->vk.format,
                           dst_image->vk.format);
 
+   if (tu_is_a5xx(cmd->device))
+      tu5_blit_batch(cmd, true);
    for (uint32_t i = 0; i < pCopyImageInfo->regionCount; ++i) {
       if (src_image->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT &&
           dst_image->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
@@ -3467,6 +3484,9 @@ tu_CmdCopyImage2(VkCommandBuffer commandBuffer,
       tu_copy_image_to_image<CHIP>(cmd, src_image, dst_image,
                              pCopyImageInfo->pRegions + i);
    }
+
+   if (tu_is_a5xx(cmd->device))
+      tu5_blit_batch(cmd, false);
 
    if (dst_image->lrz_layout.lrz_total_size) {
       tu_disable_lrz<CHIP>(cmd, &cmd->cs, dst_image);
@@ -3749,6 +3769,8 @@ tu_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
       block_size = MIN2(block_size, region_block_size);
    }
 
+   if (tu_is_a5xx(cmd->device))
+      tu5_blit_batch(cmd, true);
    bool unaligned_store = false;
    uint32_t total_size = 0;
    for (unsigned i = 0; i < pCopyBufferInfo->regionCount; ++i) {
@@ -3759,6 +3781,9 @@ tu_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
                         vk_buffer_address(&src_buffer->vk, region->srcOffset),
                         region->size, block_size, &unaligned_store);
    }
+
+   if (tu_is_a5xx(cmd->device))
+      tu5_blit_batch(cmd, false);
 
    after_buffer_unaligned_buffer_store<CHIP>(cmd, unaligned_store);
 
