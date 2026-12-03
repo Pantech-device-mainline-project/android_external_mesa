@@ -110,6 +110,9 @@ bool tu5_use_gmem(struct tu_cmd_buffer *cmd);
 #define TU5_VSC_PIPE_SIZE 0x20000
 bool tu5_use_binning(struct tu_cmd_buffer *cmd);
 
+/* The programs baked for the shaders, see tu5_baked_program() */
+void tu5_free_baked_programs(struct tu_device *dev, struct tu_shader *shader);
+
 /* Multiview */
 uint32_t tu5_views(const struct tu_cmd_buffer *cmd);
 void tu5_bind_view(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint32_t view);

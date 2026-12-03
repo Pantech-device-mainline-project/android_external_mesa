@@ -172,6 +172,13 @@ struct tu_shader
     * with it (see tu5_desc_base())
     */
    struct tu5_desc_map *a5xx;
+   /* Adreno 5xx only: the programs baked for this fragment shader with the
+    * vertex shaders it was drawn with, and that of the binning pass of this
+    * vertex shader (see tu5_baked_program())
+    */
+#define TU5_BAKED_PROGRAMS 4
+   struct tu5_baked_program *a5xx_programs[TU5_BAKED_PROGRAMS];
+   struct tu5_baked_program *a5xx_binning_program;
    uint32_t view_mask;
    uint8_t active_desc_sets;
 

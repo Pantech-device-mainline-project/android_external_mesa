@@ -4679,6 +4679,7 @@ void
 tu_shader_destroy(struct tu_device *dev,
                   struct tu_shader *shader)
 {
+   tu5_free_baked_programs(dev, shader);
    tu_cs_finish(&shader->cs);
    TU_RMV(resource_destroy, dev, &shader->bo);
 
