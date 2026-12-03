@@ -4819,6 +4819,113 @@ tu5_resolve_sysmem(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
 }
 
 /* Buffers are copied as rows of bytes, each from the 64 bytes before it */
+/* The highest bank bit, as tu5_init_hw() writes it */
+static uint32_t
+tu5_hbb(const struct tu_device *dev)
+{
+   const uint32_t kernel_hbb = dev->physical_device->ubwc_config.highest_bank_bit;
+   return ((kernel_hbb >= 13 && kernel_hbb <= 16 ? kernel_hbb : 15) - 13) & 3;
+}
+
+/* The copies of buffers by the 2D engine, as fd5_blitter.c copies them: a
+ * line of bytes at a time, no shader, no draw state. What the 2D engine
+ * takes of the registers the draws use too is written back after it, as
+ * tu5_init_hw() has them.
+ */
+static void
+tu5_copy_buffer_2d(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+                   uint64_t dst_va, uint64_t src_va, uint64_t size)
+{
+   const uint32_t hbb = tu5_hbb(cmd->device);
+
+   OUT_PKT4(cs, REG_A5XX_RB_RENDER_CNTL, 1);
+   OUT_RING(cs, 0x00000008);
+   OUT_PKT4(cs, REG_A5XX_RB_2D_BLIT_CNTL, 1);
+   OUT_RING(cs, 0x86000000);
+   OUT_PKT4(cs, REG_A5XX_GRAS_2D_BLIT_CNTL, 1);
+   OUT_RING(cs, 0x86000000);
+   OUT_PKT4(cs, REG_A5XX_UNKNOWN_2184, 1);
+   OUT_RING(cs, 0x00000009);
+   OUT_PKT4(cs, REG_A5XX_RB_CNTL, 1);
+   OUT_RING(cs, A5XX_RB_CNTL_BYPASS);
+   OUT_PKT4(cs, REG_A5XX_RB_MODE_CNTL, 1);
+   OUT_RING(cs, hbb << 1);
+   OUT_PKT4(cs, REG_A5XX_SP_MODE_CNTL, 1);
+   OUT_RING(cs, 0x0000000c);
+   OUT_PKT4(cs, REG_A5XX_TPL1_MODE_CNTL, 1);
+   OUT_RING(cs, 0x00000244 | hbb << 7);
+   OUT_PKT4(cs, REG_A5XX_HLSQ_MODE_CNTL, 1);
+   OUT_RING(cs, 0x00000002);
+   OUT_PKT4(cs, REG_A5XX_GRAS_CL_CNTL, 1);
+   OUT_RING(cs, 0x00000181);
+
+   /* Lines of at most 16K bytes, from addresses aligned to 64 bytes, the
+    * rest of the address the first byte of the line: 16K less 64 at most.
+    */
+   while (size) {
+      const uint32_t sshift = src_va & 63, dshift = dst_va & 63;
+      const uint32_t w = MIN2(size, 0x4000 - 0x40);
+      const uint32_t p = align(w + MAX2(sshift, dshift), 64);
+
+      OUT_PKT7(cs, CP_SET_RENDER_MODE, 1);
+      OUT_RING(cs, CP_SET_RENDER_MODE_0_MODE(BLIT2D));
+
+      OUT_PKT4(cs, REG_A5XX_RB_2D_SRC_INFO, 9);
+      OUT_RING(cs, A5XX_RB_2D_SRC_INFO_COLOR_FORMAT(RB5_R8_UNORM) |
+                      A5XX_RB_2D_SRC_INFO_TILE_MODE(TILE5_LINEAR) |
+                      A5XX_RB_2D_SRC_INFO_COLOR_SWAP(WZYX));
+      tu_cs_emit_qw(cs, src_va & ~63ull);
+      OUT_RING(cs, A5XX_RB_2D_SRC_SIZE_PITCH(p) |
+                      A5XX_RB_2D_SRC_SIZE_ARRAY_PITCH(128));
+      for (unsigned i = 0; i < 5; i++)
+         OUT_RING(cs, 0x00000000);
+
+      OUT_PKT4(cs, REG_A5XX_GRAS_2D_SRC_INFO, 1);
+      OUT_RING(cs, A5XX_GRAS_2D_SRC_INFO_COLOR_FORMAT(RB5_R8_UNORM) |
+                      A5XX_GRAS_2D_SRC_INFO_COLOR_SWAP(WZYX));
+
+      OUT_PKT4(cs, REG_A5XX_RB_2D_DST_INFO, 9);
+      OUT_RING(cs, A5XX_RB_2D_DST_INFO_COLOR_FORMAT(RB5_R8_UNORM) |
+                      A5XX_RB_2D_DST_INFO_TILE_MODE(TILE5_LINEAR) |
+                      A5XX_RB_2D_DST_INFO_COLOR_SWAP(WZYX));
+      tu_cs_emit_qw(cs, dst_va & ~63ull);
+      OUT_RING(cs, A5XX_RB_2D_DST_SIZE_PITCH(p) |
+                      A5XX_RB_2D_DST_SIZE_ARRAY_PITCH(128));
+      for (unsigned i = 0; i < 5; i++)
+         OUT_RING(cs, 0x00000000);
+
+      OUT_PKT4(cs, REG_A5XX_GRAS_2D_DST_INFO, 1);
+      OUT_RING(cs, A5XX_GRAS_2D_DST_INFO_COLOR_FORMAT(RB5_R8_UNORM) |
+                      A5XX_GRAS_2D_DST_INFO_COLOR_SWAP(WZYX));
+
+      OUT_PKT7(cs, CP_BLIT, 5);
+      OUT_RING(cs, CP_BLIT_0_OP(BLIT_OP_COPY));
+      OUT_RING(cs, CP_BLIT_1_SRC_X1(sshift) | CP_BLIT_1_SRC_Y1(0));
+      OUT_RING(cs, CP_BLIT_2_SRC_X2(sshift + w - 1) | CP_BLIT_2_SRC_Y2(0));
+      OUT_RING(cs, CP_BLIT_3_DST_X1(dshift) | CP_BLIT_3_DST_Y1(0));
+      OUT_RING(cs, CP_BLIT_4_DST_X2(dshift + w - 1) | CP_BLIT_4_DST_Y2(0));
+
+      OUT_PKT7(cs, CP_SET_RENDER_MODE, 1);
+      OUT_RING(cs, CP_SET_RENDER_MODE_0_MODE(END2D));
+
+      tu_cs_emit_wfi(cs);
+
+      src_va += w;
+      dst_va += w;
+      size -= w;
+   }
+
+   /* back as tu5_init_hw() wrote them, for the draws */
+   OUT_PKT4(cs, REG_A5XX_RB_MODE_CNTL, 1);
+   OUT_RING(cs, 0x00000040 | hbb << 1);
+   OUT_PKT4(cs, REG_A5XX_SP_MODE_CNTL, 1);
+   OUT_RING(cs, 0x0000001e);
+   OUT_PKT4(cs, REG_A5XX_TPL1_MODE_CNTL, 1);
+   OUT_RING(cs, 0x00000444 | hbb << 7);
+   OUT_PKT4(cs, REG_A5XX_HLSQ_MODE_CNTL, 1);
+   OUT_RING(cs, 0x00000001);
+}
+
 void
 tu5_copy_buffer(struct tu_cmd_buffer *cmd, uint64_t dst_va, uint64_t src_va,
                 uint64_t size)
@@ -4826,6 +4933,12 @@ tu5_copy_buffer(struct tu_cmd_buffer *cmd, uint64_t dst_va, uint64_t src_va,
    struct tu_cs *cs = &cmd->cs;
 
    tu5_blit_begin(cmd, cs);
+   /* TU5_NO_2D=1: by drawing, as before */
+   static const bool no_2d = debug_get_bool_option("TU5_NO_2D", false);
+   if (!no_2d) {
+      tu5_copy_buffer_2d(cmd, cs, dst_va, src_va, size);
+      size = 0;
+   }
    while (size) {
       uint32_t src_x = src_va & 63, dst_x = dst_va & 63;
       uint32_t width = MIN2(size, 0x4000 - MAX2(src_x, dst_x));
