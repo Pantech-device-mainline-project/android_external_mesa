@@ -1778,13 +1778,17 @@ tu5_vs_ibo_count(nir_shader *shader, const struct tu_pipeline_layout *layout)
 
             switch (intrin->intrinsic) {
             case nir_intrinsic_vulkan_resource_index: {
+               set = nir_intrinsic_desc_set(intrin);
+               binding = nir_intrinsic_binding(intrin);
+               /* the type of the layout, as lower_vulkan_resource_index()
+                * numbers them: desc_type is a nir_descriptor_type, not a
+                * VkDescriptorType
+                */
                VkDescriptorType type =
-                  (VkDescriptorType) nir_intrinsic_desc_type(intrin);
+                  layout->set[set].layout->binding[binding].type;
                if (type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER &&
                    type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)
                   continue;
-               set = nir_intrinsic_desc_set(intrin);
-               binding = nir_intrinsic_binding(intrin);
                break;
             }
             case nir_intrinsic_image_deref_load:
