@@ -6542,9 +6542,21 @@ tu5_draw_state(struct tu_cmd_buffer *cmd, struct tu_cs *cs, bool indexed)
                              cmd->state.a5xx_fs == fs_shader;
    /* what the groups last wrote is still there */
    const bool known = cmd->state.a5xx_vs != NULL;
+   /* What the depth and stencil, the rasterizer and the blend groups are
+    * made from is the dynamic state, the subpass (a5xx_vs cleared at its
+    * start) and the program: with none of it changed, they are not made
+    * again only to be found what they were. The vertex buffers too, with
+    * none of them bound.
+    */
+   const bool same_state = known && same_program &&
+                           indexed == cmd->state.a5xx_indexed &&
+                           BITSET_IS_EMPTY(dyn->dirty);
+   cmd->state.a5xx_indexed = indexed;
 
-   TU5_GROUP(TU5_GROUP_DEPTH_STENCIL, known,
-             tu5_emit_depth_stencil(cmd, gcs, prog.fs));
+   if (!same_state) {
+      TU5_GROUP(TU5_GROUP_DEPTH_STENCIL, known,
+                tu5_emit_depth_stencil(cmd, gcs, prog.fs));
+   }
 
    /* LRZ: inline, what it is depending on the draws before too */
    uint32_t lrz_cntl = tu5_lrz_draw(cmd, prog.fs, &cmd->state.a5xx_lrz_bcntl);
@@ -6575,12 +6587,16 @@ tu5_draw_state(struct tu_cmd_buffer *cmd, struct tu_cs *cs, bool indexed)
       cmd->state.a5xx_fs = fs_shader;
       cmd->state.a5xx_max_loc = prog.max_loc;
    }
-   TU5_GROUP(TU5_GROUP_RASTERIZER, known,
-             tu5_emit_rasterizer(cmd, gcs, prog.vs, cmd->state.a5xx_max_loc,
-                                 indexed));
-   TU5_GROUP(TU5_GROUP_BLEND, known, tu5_emit_blend(cmd, gcs, prog.fs));
-   TU5_GROUP(TU5_GROUP_VERTEX_BUFS, known,
-             tu5_emit_vertex_bufs(cmd, gcs, prog.vs));
+   if (!same_state) {
+      TU5_GROUP(TU5_GROUP_RASTERIZER, known,
+                tu5_emit_rasterizer(cmd, gcs, prog.vs,
+                                    cmd->state.a5xx_max_loc, indexed));
+      TU5_GROUP(TU5_GROUP_BLEND, known, tu5_emit_blend(cmd, gcs, prog.fs));
+   }
+   if (!same_state || (cmd->state.dirty & TU_CMD_DIRTY_VERTEX_BUFFERS)) {
+      TU5_GROUP(TU5_GROUP_VERTEX_BUFS, known,
+                tu5_emit_vertex_bufs(cmd, gcs, prog.vs));
+   }
 
    /* constants of the program, which another program lays out otherwise */
    TU5_GROUP(TU5_GROUP_VS_PARAMS, known && same_program,
@@ -6627,7 +6643,6 @@ tu5_draw_state(struct tu_cmd_buffer *cmd, struct tu_cs *cs, bool indexed)
 
    cmd->state.dirty = (enum tu_cmd_dirty_bits)0;
    vk_dynamic_graphics_state_clear_dirty(&cmd->vk.dynamic_graphics_state);
-   (void)dyn;
 
    return VK_SUCCESS;
 }

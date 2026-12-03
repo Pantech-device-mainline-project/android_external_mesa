@@ -627,6 +627,8 @@ struct tu_cmd_state
     * NULL when something else may have changed it since, see tu5_draw_state()
     */
    const struct tu_shader *a5xx_vs, *a5xx_fs;
+   /* whether the draw that wrote the groups last was indexed */
+   bool a5xx_indexed;
    unsigned a5xx_max_loc;
    /* Whether shaders may have written through UCHE since its lines last went
     * out to memory (CACHE_FLUSH_TS), which a fill, clear, copy or the
