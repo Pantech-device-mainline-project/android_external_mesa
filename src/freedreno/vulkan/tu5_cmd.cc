@@ -3902,6 +3902,26 @@ tu5_fast_clear_color(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
                    A5XX_RB_RESOLVE_CNTL_2_Y(fb_height - 1));
 }
 
+/* Whether the resolve engine clears the rectangle of an image level of
+ * width x height pixel for pixel: of RGBA8 tiled (with UBWC or not), one
+ * sample, and its rectangle of whole blocks of 16x4 pixels, or up to the
+ * edges of the level. The resolve engine goes by these blocks: a clear from
+ * 100,50 starts at 112,52.
+ */
+static bool
+tu5_can_fast_clear(const struct tu_image *image, enum pipe_format format,
+                   VkRect2D r, uint32_t width, uint32_t height)
+{
+   const uint32_t x2 = r.offset.x + r.extent.width;
+   const uint32_t y2 = r.offset.y + r.extent.height;
+
+   return format == PIPE_FORMAT_R8G8B8A8_UNORM &&
+          image->vk.samples == VK_SAMPLE_COUNT_1_BIT &&
+          image->layout[0].tile_mode != 0 &&
+          r.offset.x % 16 == 0 && r.offset.y % 4 == 0 &&
+          (x2 % 16 == 0 || x2 == width) && (y2 % 4 == 0 || y2 == height);
+}
+
 /* The clears of the attachments that the subpass that starts uses first */
 static void
 tu5_emit_load_clears(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
@@ -3933,21 +3953,17 @@ tu5_emit_load_clears(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
       uint32_t layers = pass->num_views ? att->used_views
                                         : BITFIELD_MASK(fb->layers);
 
-      /* The resolve engine clears a whole RGBA8 target of one layer (tiled,
-       * with UBWC or not) as a draw does, pixel for pixel, in less time: a
-       * pass of no draws over 1080x1920 with UBWC takes 1.05 ms instead of
-       * 1.86. Its rectangle is of blocks of 16x4 pixels though (a clear
-       * from 100,50 starts at 112,52), so not the clears of a part.
+      /* The resolve engine clears an RGBA8 target of one layer as a draw
+       * does, pixel for pixel, in less time: a pass of no draws over
+       * 1080x1920 with UBWC takes 1.05 ms instead of 1.86. Not the render
+       * areas that are not of its blocks, see tu5_can_fast_clear().
        */
       const VkRect2D *ra = &cmd->state.render_areas[0];
       const bool fast =
          !zs && aspects == VK_IMAGE_ASPECT_COLOR_BIT &&
-         format == PIPE_FORMAT_R8G8B8A8_UNORM &&
-         iview->image->vk.samples == VK_SAMPLE_COUNT_1_BIT &&
          !pass->num_views && fb->layers == 1 &&
-         ra->offset.x == 0 && ra->offset.y == 0 &&
-         ra->extent.width == iview->vk.extent.width &&
-         ra->extent.height == iview->vk.extent.height;
+         tu5_can_fast_clear(iview->image, format, *ra,
+                            iview->vk.extent.width, iview->vk.extent.height);
 
       u_foreach_bit (layer, layers) {
          if (fast) {
@@ -4157,9 +4173,19 @@ tu5_clear_image(struct tu_cmd_buffer *cmd, struct tu_image *image,
                               : layer_count;
          VkRect2D rect = { { 0, 0 }, { width, height } };
 
+         /* as the clears of the attachments, see tu5_emit_load_clears() */
+         const bool fast = !zs && range->aspectMask == VK_IMAGE_ASPECT_COLOR_BIT &&
+                           tu5_can_fast_clear(image, format, rect, width, height);
+
          tu5_sysmem_begin(cmd, cs, width, height);
          tu5_no_sample_count(cs);
          for (uint32_t layer = 0; layer < layers; layer++) {
+            if (fast) {
+               tu5_fast_clear_color(cmd, cs, image, format, level,
+                                    range->baseArrayLayer + layer, value,
+                                    rect, width, height);
+               continue;
+            }
             tu5_bind_target(cs, image, format, level,
                             range->baseArrayLayer + layer);
             tu5_clear_rect(cmd, cs, zs ? -1 : 0, range->aspectMask, value,
