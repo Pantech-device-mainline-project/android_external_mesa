@@ -833,8 +833,21 @@ tu_CreateDescriptorPool(VkDevice _device,
       }
    }
 
+   /* Adreno 5xx reads the descriptors with the CPU, into the commands of
+    * each draw (see tu5_descriptor()): in memory written combined, which the
+    * GPU need not see, each of these reads went to the memory. The GPU reads
+    * the memory of the sets only for the inline uniform blocks.
+    */
+   bool a5xx_host = tu_is_a5xx(device);
+   for (unsigned i = 0; i < pCreateInfo->poolSizeCount; ++i) {
+      if (pCreateInfo->pPoolSizes[i].type ==
+          VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK)
+         a5xx_host = false;
+   }
+
    if (bo_size) {
-      if (!(pCreateInfo->flags & VK_DESCRIPTOR_POOL_CREATE_HOST_ONLY_BIT_EXT)) {
+      if (!(pCreateInfo->flags & VK_DESCRIPTOR_POOL_CREATE_HOST_ONLY_BIT_EXT) &&
+          !a5xx_host) {
          ret = tu_bo_init_new(device, &pool->base, &pool->bo, bo_size,
                               TU_BO_ALLOC_ALLOW_DUMP, "descriptor pool");
          if (ret)
@@ -844,9 +857,10 @@ tu_CreateDescriptorPool(VkDevice _device,
          if (ret)
             goto fail_map;
       } else {
+         /* zeroed, as the memory of a BO is */
          pool->host_bo =
-            (uint8_t *) vk_alloc2(&device->vk.alloc, pAllocator, bo_size, 8,
-                                  VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+            (uint8_t *) vk_zalloc2(&device->vk.alloc, pAllocator, bo_size, 8,
+                                   VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
          if (!pool->host_bo) {
             ret = VK_ERROR_OUT_OF_HOST_MEMORY;
             goto fail_alloc;
