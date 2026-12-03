@@ -351,9 +351,12 @@ struct tu_device
 
    /* Adreno 5xx: the visibility streams of the binning pass, see
     * tu5_cmd_render_gmem(): TU5_VSC_PIPES of TU5_VSC_PIPE_SIZE, then their
-    * sizes.
+    * sizes. Made by the first render pass that bins, see
+    * tu5_use_binning(): most processes never do.
     */
    struct tu_bo *a5xx_vsc_bo;
+   bool a5xx_vsc_failed;
+   mtx_t a5xx_vsc_mutex;
    /* Adreno 5xx: where the built-in border colors packed for the 4444
     * formats with alpha in the low bits begin, see TU5_TEX_FLAG_ALPHA_LOW
     */

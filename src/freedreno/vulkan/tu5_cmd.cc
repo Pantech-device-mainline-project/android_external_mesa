@@ -4924,13 +4924,39 @@ tu5_vsc_layout(const struct tu_cmd_buffer *cmd)
 bool
 tu5_use_binning(struct tu_cmd_buffer *cmd)
 {
-   if (!cmd->device->a5xx_vsc_bo || TU_DEBUG(NOBIN))
+   struct tu_device *dev = cmd->device;
+
+   if (TU_DEBUG(NOBIN))
       return false;
 
    struct tu5_vsc v = tu5_vsc_layout(cmd);
 
-   return v.nx * v.ny > 2 && v.tpx * v.tpy <= 32 && v.tpx <= 15 &&
-          v.tpy <= 15;
+   if (!(v.nx * v.ny > 2 && v.tpx * v.tpy <= 32 && v.tpx <= 15 &&
+         v.tpy <= 15))
+      return false;
+
+   /* The visibility streams, about 2 MiB: made the first time a pass bins,
+    * which most processes (the UI draws to the system memory) never do.
+    * Without them, no binning.
+    */
+   if (p_atomic_read(&dev->a5xx_vsc_bo))
+      return true;
+
+   mtx_lock(&dev->a5xx_vsc_mutex);
+   if (!dev->a5xx_vsc_bo && !dev->a5xx_vsc_failed) {
+      struct tu_bo *bo;
+      if (tu_bo_init_new(dev, NULL, &bo,
+                         TU5_VSC_PIPES * TU5_VSC_PIPE_SIZE + 4096,
+                         TU_BO_ALLOC_INTERNAL_RESOURCE,
+                         "a5xx vsc") == VK_SUCCESS)
+         p_atomic_set(&dev->a5xx_vsc_bo, bo);
+      else
+         dev->a5xx_vsc_failed = true;
+   }
+   bool binning = dev->a5xx_vsc_bo != NULL;
+   mtx_unlock(&dev->a5xx_vsc_mutex);
+
+   return binning;
 }
 
 bool
