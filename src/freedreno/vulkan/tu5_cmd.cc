@@ -3929,6 +3929,10 @@ tu5_emit_load_clears(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
    const struct tu_render_pass *pass = cmd->state.pass;
    const struct tu_framebuffer *fb = cmd->state.framebuffer;
    uint32_t subpass_idx = cmd->state.subpass - pass->subpasses;
+   /* whether a colour target was cleared through another render target
+    * than the one the draws bind it to
+    */
+   bool other_rt = false;
 
    for (uint32_t a = 0; a < pass->attachment_count; a++) {
       const struct tu_render_pass_attachment *att = &pass->attachments[a];
@@ -3965,6 +3969,9 @@ tu5_emit_load_clears(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
          tu5_can_fast_clear(iview->image, format, *ra,
                             iview->vk.extent.width, iview->vk.extent.height);
 
+      if (!zs && cmd->state.subpass->color_count > 1)
+         other_rt = true;
+
       u_foreach_bit (layer, layers) {
          if (fast) {
             tu5_fast_clear_color(cmd, cs, iview->image, format,
@@ -3980,6 +3987,22 @@ tu5_emit_load_clears(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
                         &cmd->state.clear_values[a], cmd->state.render_areas[0],
                         iview->vk.extent.width, iview->vk.extent.height);
       }
+   }
+
+   /* The clears draw (or resolve) each colour target as render target 0,
+    * the draws as the one of the subpass. The colour cache keeps the lines
+    * of each render target apart: a line the clear left in it for render
+    * target 0 was written back to the memory after what the draws wrote for
+    * render target 7 at the same place, which came out as a block of 16x4
+    * pixels of the clear colour in the middle of what was drawn (one time
+    * in three, dEQP-VK.renderpasses.dynamic_rendering.*.attachment_write_mask.
+    * attachment_count_8.start_index_7). Write the clears out, and drop what
+    * the cache had, before the draws.
+    */
+   if (other_rt) {
+      tu5_event_write(cmd, cs, PC_CCU_FLUSH_COLOR_TS, true);
+      tu5_event_write(cmd, cs, PC_CCU_INVALIDATE_COLOR, false);
+      tu_cs_emit_wfi(cs);
    }
 }
 
