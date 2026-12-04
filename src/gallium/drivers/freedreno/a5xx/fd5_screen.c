@@ -117,8 +117,9 @@ static const enum pc_di_primtype primtypes[] = {
 static unsigned
 fd504_tile_mode(const struct pipe_resource *tmpl)
 {
-   /* A504 bypass depth writes use tiled storage.  Keep color resources
-    * linear: enabling general A5xx texture tiling breaks fragment tests.
+   /* A504 and A505 bypass depth writes use tiled storage.  Keep color
+    * resources linear: enabling general A5xx texture tiling breaks fragment
+    * tests.
     */
    if (util_format_is_depth_or_stencil(tmpl->format))
       return fd5_tile_mode(tmpl);
@@ -135,7 +136,7 @@ fd5_screen_init(struct pipe_screen *pscreen)
    pscreen->is_format_supported = fd5_screen_is_format_supported;
 
    screen->layout_resource = fd5_layout_resource;
-   if (screen->gpu_id == 504)
+   if (screen->gpu_id == 504 || screen->gpu_id == 505)
       screen->tile_mode = fd504_tile_mode;
    fd5_resource_screen_init(pscreen);
    if (FD_DBG(TTILE))
