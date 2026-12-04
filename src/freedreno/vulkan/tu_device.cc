@@ -2594,9 +2594,35 @@ uint64_t
 tu_get_system_heap_size(struct tu_physical_device *physical_device)
 {
    float *percent = &physical_device->instance->drirc.misc.heap_memory_percent;
+   const bool heuristic = *percent == OS_GPU_HEAP_SIZE_HEURISTIC;
 
    uint64_t available_ram = os_get_gpu_heap_size(*percent, percent);
    assert(available_ram);
+
+   /* The allocator Skia and others take their memory with (VMA) makes its
+    * blocks an eighth of a heap of up to 1 GiB, and of 4 MiB (as Skia asks)
+    * above. With 2 GB of memory, half of which is the heap, the UI of each
+    * app took blocks of 15, 60 and then 120 MiB. All the BOs of a device go
+    * into each submit of an a5xx (there are no page tables per process to
+    * leave some out of), and the kernel populates the whole of each BO it
+    * pins: 60 MiB of pages, most of them never used, were allocated within
+    * the first frame that came after such a block.
+    *
+    * Have such a heap count as a large one, as long as it stays within
+    * three quarters of the memory, and no percentage was asked for.
+    */
+   if (fd_dev_gen(&physical_device->dev_id) == 5 && heuristic) {
+      const uint64_t large = (1024ull + 64ull) << 20;
+      uint64_t total_ram;
+
+      if (available_ram < large &&
+          os_get_total_physical_memory(&total_ram) &&
+          large <= total_ram / 4 * 3) {
+         available_ram = large;
+         /* what later calls then take as asked for */
+         *percent = (float) (large + (1 << 20)) / total_ram;
+      }
+   }
 
    if (physical_device->va_size)
       available_ram = MIN2(available_ram, physical_device->va_size);
