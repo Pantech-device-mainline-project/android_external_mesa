@@ -281,7 +281,13 @@ fd_init_shader_caps(struct fd_screen *screen)
          (i == MESA_SHADER_COMPUTE || i == MESA_SHADER_FRAGMENT) &&
          !FD_DBG(NOFP16);
       caps->fp16_no_denorms = caps->fp16 && screen->gen < 8;
-      caps->glsl_16bit_load_dst = true;
+      /* a5xx: the texture and image loads of mediump precision in 32 bits.
+       * A depth read back in 16 bits loses most of its precision near 1.0:
+       * Sling Shot Extreme reads its depth with mediump samplers in the
+       * lighting passes, which take a quarter less GPU time with the loads
+       * in 32 bits.
+       */
+      caps->glsl_16bit_load_dst = !is_a5xx(screen);
 
       caps->max_texture_samplers =
       caps->max_sampler_views = 16;
