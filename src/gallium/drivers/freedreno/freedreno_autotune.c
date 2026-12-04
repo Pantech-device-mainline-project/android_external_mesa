@@ -139,6 +139,16 @@ fallback_use_bypass(struct fd_batch *batch)
 {
    struct pipe_framebuffer_state *pfb = &batch->framebuffer;
 
+   /* A505 has only 136 KiB of GMEM: a render pass with colour targets
+    * at the size of the screen takes hundreds of tiles, each of them
+    * drawing its geometry again (Sling Shot Extreme: 460 for its G-buffer
+    * pass).  Draw those in system memory.  The depth-only ones (shadow
+    * maps) keep GMEM, which is faster for them.
+    */
+   if (batch->ctx->screen->gpu_id == 505 && pfb->nr_cbufs > 0 &&
+       pfb->samples <= 1)
+      return true;
+
    /* Fallback logic if we have no historical data about the rendertarget: */
    if (batch->cleared || batch->gmem_reason ||
        (batch->num_draws > 5) || (pfb->samples > 1)) {
