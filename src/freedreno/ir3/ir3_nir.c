@@ -297,6 +297,17 @@ ir3_lower_bit_size(const nir_instr *instr, UNUSED void *data)
       this_progress;                                                           \
    })
 
+/* What may leave a loop even where it would not run every time around: the
+ * arithmetic and the texture samples, which have no side effects. What reads
+ * memory only leaves where the loop always runs it.
+ */
+static bool
+ir3_nir_licm_filter(nir_instr *instr, nir_loop *loop,
+                    bool instr_block_dominates_exit)
+{
+   return instr->type != nir_instr_type_intrinsic || instr_block_dominates_exit;
+}
+
 bool
 ir3_optimize_loop(struct ir3_compiler *compiler,
                   struct ir3_optimize_options *options, nir_shader *s)
@@ -402,6 +413,12 @@ ir3_optimize_loop(struct ir3_compiler *compiler,
       progress |= OPT(s, nir_opt_if, nir_opt_if_optimize_phi_true_false);
       progress |= OPT(s, nir_opt_loop_unroll);
       progress |= OPT(s, nir_opt_phi_to_bool);
+      /* Adreno 5xx: what a loop computes the same every time around, before
+       * it. The texture unit is what the long fragment shaders wait for, so
+       * a sample taken once is worth more than the register it keeps.
+       */
+      if (compiler->gen == 5)
+         progress |= OPT(s, nir_opt_licm, ir3_nir_licm_filter);
       progress |= OPT(s, nir_opt_remove_phis);
       progress |= OPT(s, nir_opt_undef);
       did_progress |= progress;
