@@ -842,10 +842,12 @@ tu5_emit_ssbos(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
       if (!base)
          continue;
       va[i] = base + offset;
-      size[i] = desc[1] * 4;
+      size[i] = desc[1];
    }
 
-   /* in bytes */
+   /* in dwords: what the loads and stores are checked against, and what
+    * resinfo returns
+    */
    OUT_PKT7(cs, CP_LOAD_STATE4, 3 + 2 * count);
    OUT_RING(cs, CP_LOAD_STATE4_0_DST_OFF(slot_base) |
                    CP_LOAD_STATE4_0_STATE_SRC(SS4_DIRECT) |
