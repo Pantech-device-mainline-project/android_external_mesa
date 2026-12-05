@@ -359,6 +359,13 @@ tu_physical_device_get_format_properties(
             : tu6_pipe2depth(vk_format) != DEPTH6_NONE)
       optimal |= VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT;
 
+   /* Adreno 5xx: the depth and stencil formats are no colour formats, which
+    * have it above. They are blitted as the formats they are copied as, see
+    * tu5_blit_image().
+    */
+   if (a5xx && (optimal & VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT))
+      optimal |= VK_FORMAT_FEATURE_2_BLIT_DST_BIT;
+
    if (!tiling_possible(vk_format) &&
        /* We don't actually support tiling for this format, but we need to
         * fake it as it's required by VK_KHR_sampler_ycbcr_conversion.

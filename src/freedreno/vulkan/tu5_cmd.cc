@@ -4599,10 +4599,88 @@ tu5_copy_image(struct tu_cmd_buffer *cmd, struct tu_image *src_image,
    tu5_blit_end(cmd, cs);
 }
 
-/* Colour formats only: the depth and stencil formats have no
- * VK_FORMAT_FEATURE_2_BLIT_DST_BIT, and multisampled sources cannot be
- * blitted.
+/* A blit of depth or stencil, which is not filtered (VK_FILTER_NEAREST, as
+ * the specification has it for these formats): each aspect as the format
+ * it is copied as, the texels taken whole, like vkCmdCopyImage() does.
  */
+static void
+tu5_blit_depth_stencil(struct tu_cmd_buffer *cmd, struct tu_image *src_image,
+                       struct tu_image *dst_image, const VkImageBlit2 *info)
+{
+   struct tu_cs *cs = &cmd->cs;
+   VkImageAspectFlags aspects = info->dstSubresource.aspectMask;
+   uint32_t layers = vk_image_subresource_layer_count(&dst_image->vk,
+                                                      &info->dstSubresource);
+   /* the two aspects of a format with a plane for each, one after the other */
+   bool separate = dst_image->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+                   src_image->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT;
+
+   /* The rectangle is drawn from its top left: mirror the source instead */
+   int32_t dx0 = info->dstOffsets[0].x, dx1 = info->dstOffsets[1].x;
+   int32_t dy0 = info->dstOffsets[0].y, dy1 = info->dstOffsets[1].y;
+   float s0 = info->srcOffsets[0].x, s1 = info->srcOffsets[1].x;
+   float t0 = info->srcOffsets[0].y, t1 = info->srcOffsets[1].y;
+
+   if (dx0 > dx1) {
+      int32_t tmp = dx0; dx0 = dx1; dx1 = tmp;
+      float ftmp = s0; s0 = s1; s1 = ftmp;
+   }
+   if (dy0 > dy1) {
+      int32_t tmp = dy0; dy0 = dy1; dy1 = tmp;
+      float ftmp = t0; t0 = t1; t1 = ftmp;
+   }
+
+   VkRect2D rect = { { dx0, dy0 },
+                     { (uint32_t)(dx1 - dx0), (uint32_t)(dy1 - dy0) } };
+
+   tu5_blit_begin(cmd, cs);
+   while (aspects) {
+      VkImageAspectFlags aspect =
+         separate ? (VkImageAspectFlags)(1u << u_bit_scan(&aspects)) : aspects;
+      if (!separate)
+         aspects = 0;
+
+      unsigned src_plane, dst_plane;
+      uint32_t src_keep, dst_keep;
+      enum pipe_format src_format =
+         tu5_aspect_copy_format(src_image, aspect, &src_plane, &src_keep);
+      enum pipe_format dst_format =
+         tu5_aspect_copy_format(dst_image, aspect, &dst_plane, &dst_keep);
+
+      /* to or from UBWC: as the format of that image, see tu5_copy_image() */
+      if (src_format != dst_format && src_image->layout[src_plane].ubwc !=
+                                          dst_image->layout[dst_plane].ubwc) {
+         if (src_image->layout[src_plane].ubwc)
+            dst_format = src_format;
+         else
+            src_format = dst_format;
+      }
+
+      if (src_format == PIPE_FORMAT_NONE || src_format != dst_format) {
+         mesa_logw("a5xx: blit from %s to %s not implemented",
+                   util_format_name(vk_format_to_pipe_format(src_image->vk.format)),
+                   util_format_name(vk_format_to_pipe_format(dst_image->vk.format)));
+         continue;
+      }
+
+      for (uint32_t i = 0; i < layers; i++) {
+         struct tu5_surf dst =
+            tu5_image_surf(dst_image, dst_plane, dst_format,
+                           info->dstSubresource.mipLevel,
+                           info->dstSubresource.baseArrayLayer + i);
+         struct tu5_surf src =
+            tu5_image_surf(src_image, src_plane, src_format,
+                           info->srcSubresource.mipLevel,
+                           info->srcSubresource.baseArrayLayer + i);
+
+         tu5_blit_rect(cmd, cs, &dst, rect, &src, s0, t0, s1, t1, false,
+                       dst_keep);
+      }
+   }
+   tu5_blit_end(cmd, cs);
+}
+
+/* Multisampled sources cannot be blitted */
 void
 tu5_blit_image(struct tu_cmd_buffer *cmd, struct tu_image *src_image,
                struct tu_image *dst_image, const VkImageBlit2 *info,
@@ -4615,8 +4693,7 @@ tu5_blit_image(struct tu_cmd_buffer *cmd, struct tu_image *src_image,
                                                       &info->dstSubresource);
 
    if (util_format_is_depth_or_stencil(dst_format)) {
-      mesa_logw("a5xx: blit from %s to %s not implemented",
-                util_format_name(src_format), util_format_name(dst_format));
+      tu5_blit_depth_stencil(cmd, src_image, dst_image, info);
       return;
    }
 
