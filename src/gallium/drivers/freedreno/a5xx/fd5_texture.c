@@ -86,11 +86,18 @@ fd5_sampler_state_create(struct pipe_context *pctx,
       COND(!cso->seamless_cube_map, A5XX_TEX_SAMP_1_CUBEMAPSEAMLESSFILTOFF) |
       COND(cso->unnormalized_coords, A5XX_TEX_SAMP_1_UNNORM_COORDS);
 
-   so->texsamp0 |= A5XX_TEX_SAMP_0_LOD_BIAS(cso->lod_bias);
+   /* The LOD fields are 4.8 fixed point: a value that does not fit is not
+    * saturated but cut, and the default max_lod of 1000 became 8.
+    */
+   const float max_lod = 4095.0f / 256.0f;
+
+   so->texsamp0 |=
+      A5XX_TEX_SAMP_0_LOD_BIAS(CLAMP(cso->lod_bias, -16.0f, max_lod));
 
    if (cso->min_mip_filter != PIPE_TEX_MIPFILTER_NONE) {
-      so->texsamp1 |= A5XX_TEX_SAMP_1_MIN_LOD(cso->min_lod) |
-                      A5XX_TEX_SAMP_1_MAX_LOD(cso->max_lod);
+      so->texsamp1 |=
+         A5XX_TEX_SAMP_1_MIN_LOD(CLAMP(cso->min_lod, 0.0f, max_lod)) |
+         A5XX_TEX_SAMP_1_MAX_LOD(CLAMP(cso->max_lod, 0.0f, max_lod));
    } else {
       /* If we're not doing mipmap filtering, we still need a slightly > 0
        * LOD clamp so the HW can decide between min and mag filtering of
