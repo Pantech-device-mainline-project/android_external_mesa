@@ -464,11 +464,25 @@ fd5_program_emit(struct fd_context *ctx, struct fd_ringbuffer *ring,
    /* If we have stream-out, we use the full shader for binning
     * pass, rather than the optimized binning pass one, so that we
     * have all the varying outputs available for xfb.  So streamout
-    * state should always be derived from the non-binning pass
-    * program:
+    * state is always derived from the non-binning pass program, and
+    * the linkage above is the one of the draw pass in both.
+    *
+    * It goes into the binning pass too: with hardware binning that is
+    * the pass that streams out, and it runs before any of the draw
+    * pass has programmed these registers.
     */
-   if (do_streamout && !emit->binning_pass)
+   if (do_streamout) {
       emit_stream_out(ring, s[VS].v, &l);
+   } else {
+      /* What the program before left enabled is not for this one: the
+       * binning pass would go on streaming out the draws that follow.
+       */
+      OUT_PKT7(ring, CP_CONTEXT_REG_BUNCH, 4);
+      OUT_RING(ring, REG_A5XX_VPC_SO_CNTL);
+      OUT_RING(ring, 0);
+      OUT_RING(ring, REG_A5XX_VPC_SO_BUF_CNTL);
+      OUT_RING(ring, 0);
+   }
 
    for (i = 0, j = 0; (i < 16) && (j < l.cnt); i++) {
       uint32_t reg = 0;
