@@ -734,8 +734,16 @@ fd5_emit_state(struct fd_context *ctx, struct fd_ringbuffer *ring,
        !emit->binning_pass) {
       unsigned char mrt_comp[A5XX_MAX_RENDER_TARGETS] = {0};
 
+      /* A colour buffer that the fragment shader has no output for is left
+       * as it is: with it enabled, what happens to be in a register is
+       * written (or blended) into it.
+       */
       for (unsigned i = 0; i < A5XX_MAX_RENDER_TARGETS; i++) {
-         mrt_comp[i] = ((i < pfb->nr_cbufs) && pfb->cbufs[i].texture) ? 0xf : 0;
+         bool written = fp->color0_mrt ||
+            VALIDREG(ir3_find_output_regid(fp, FRAG_RESULT_DATA0 + i)) ||
+            (i == 0 && VALIDREG(ir3_find_output_regid(fp, FRAG_RESULT_COLOR)));
+
+         mrt_comp[i] = ((i < pfb->nr_cbufs) && pfb->cbufs[i].texture && written) ? 0xf : 0;
       }
 
       /* dual source blending has an extra fs output in the 2nd slot */
