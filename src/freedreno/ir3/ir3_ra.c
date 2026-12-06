@@ -2938,6 +2938,20 @@ ir3_ra(struct ir3_shader_variant *v)
    if (!v->mergedregs)
       ctx->half.size = MIN2(RA_HALF_SIZE, phys_file_size - ctx->full.size);
 
+   /* Adreno 5xx: no more of either bank than the shader has live at once.
+    * The registers are handed out round robin, so a shader ends up declaring
+    * all of what it may use, and what it declares is what the hardware sets
+    * aside for every fiber: both banks count, and each register more is
+    * fewer fibers in flight. The long fragment shaders wait for the texture
+    * unit, which is where the fibers in flight are worth the most.
+    */
+   if (v->compiler->gen == 5) {
+      ctx->full.size =
+         MIN2(ctx->full.size, MAX2(ALIGN_POT(max_pressure.full, 4 * 2), 4 * 2));
+      ctx->half.size =
+         MIN2(ctx->half.size, MAX2(ALIGN_POT(max_pressure.half, 4), 4));
+   }
+
    ctx->shared.size = RA_SHARED_SIZE;
 
    ctx->full.start = ctx->half.start = ctx->shared.start = 0;
