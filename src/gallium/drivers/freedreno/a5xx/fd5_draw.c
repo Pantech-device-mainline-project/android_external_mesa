@@ -246,6 +246,28 @@ fd5_clear_lrz(struct fd_batch *batch, struct fd_resource *zsbuf, double depth)
    fd5_emit_blit(batch, ring);
 }
 
+/* Whether the render pass is one that the small a5xx parts draw in system
+ * memory (see fallback_use_bypass()): colour targets, one sample, none of
+ * them with UBWC flags, which keep GMEM.
+ */
+static bool
+fd5_colour_pass_in_sysmem(struct fd_context *ctx,
+                          const struct pipe_framebuffer_state *pfb)
+{
+   if (!ctx->screen->info->props.small_a5xx ||
+       pfb->nr_cbufs == 0 || pfb->samples > 1)
+      return false;
+
+   for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
+      struct pipe_resource *prsc = pfb->cbufs[i].texture;
+
+      if (prsc && fd_resource(prsc)->layout.ubwc)
+         return false;
+   }
+
+   return true;
+}
+
 static bool
 fd5_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
           const union pipe_color_union *color, double depth,
@@ -253,6 +275,14 @@ fd5_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
 {
    struct fd_ringbuffer *ring = ctx->batch->draw;
    struct pipe_framebuffer_state *pfb = &ctx->batch->framebuffer;
+
+   /* The fast clear of the resolve engine goes by blocks of 16x4 pixels in
+    * system memory, and some of them came out with the clear colour over
+    * what was drawn after the clear: clear those passes with a draw
+    * (dEQP-GLES2.functional.color_clear.*, fragment_ops.*, fbo.render.*).
+    */
+   if (fd5_colour_pass_in_sysmem(ctx, pfb))
+      return false;
 
    if ((buffers & (FD_BUFFER_DEPTH | FD_BUFFER_STENCIL)) &&
        is_z32(pfb->zsbuf.format))
