@@ -8,6 +8,8 @@
 
 #include "drm-uapi/drm_fourcc.h"
 
+#include "util/format/u_format.h"
+
 #include "fd5_resource.h"
 #include "fd5_blitter.h"
 #include "fd5_hw.h"
@@ -103,6 +105,23 @@ fd5_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    }
 }
 
+/* The a5xx parts of one SP core write the depth and the stencil they render
+ * in system memory in the tiled layout, whatever the layout of the buffer:
+ * linear ones read back as stripes. Lay those out tiled. Colour stays linear,
+ * the layout the rest of a5xx gallium is tested with.
+ */
+static unsigned
+fd5_small_tile_mode(const struct pipe_resource *tmpl)
+{
+   const struct util_format_description *desc =
+      util_format_description(tmpl->format);
+
+   if (!util_format_has_depth(desc) && !util_format_has_stencil(desc))
+      return TILE5_LINEAR;
+
+   return fd5_tile_mode(tmpl);
+}
+
 void
 fd5_resource_screen_init(struct pipe_screen *pscreen)
 {
@@ -110,4 +129,7 @@ fd5_resource_screen_init(struct pipe_screen *pscreen)
 
    screen->layout_resource_for_handle = fd5_layout_resource_for_handle;
    screen->is_format_supported = fd5_is_format_supported;
+
+   if (screen->info->props.small_a5xx)
+      screen->tile_mode = fd5_small_tile_mode;
 }
