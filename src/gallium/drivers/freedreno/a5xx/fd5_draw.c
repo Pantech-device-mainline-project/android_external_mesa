@@ -232,6 +232,27 @@ fd5_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
    if (ctx->screen->gpu_id == 504)
       return false;
 
+   /* The same with A505, where the render passes with colour targets are
+    * drawn in system memory (see fallback_use_bypass()): the clear of the
+    * resolve engine goes by blocks of 16x4 pixels, and some of them came
+    * out with the clear colour over what was drawn after the clear
+    * (dEQP-GLES2.functional.color_clear.*, fragment_ops.*, fbo.render.*).
+    * The targets with UBWC flags and the multisampled ones are drawn in
+    * GMEM, as the depth-only passes: they keep the fast clear.
+    */
+   if (ctx->screen->gpu_id == 505 && pfb->nr_cbufs > 0 && pfb->samples <= 1) {
+      bool ubwc = false;
+
+      for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
+         if (pfb->cbufs[i].texture &&
+             fd_resource(pfb->cbufs[i].texture)->layout.ubwc)
+            ubwc = true;
+      }
+
+      if (!ubwc)
+         return false;
+   }
+
    if ((buffers & (FD_BUFFER_DEPTH | FD_BUFFER_STENCIL)) &&
        is_z32(pfb->zsbuf.format))
       return false;
