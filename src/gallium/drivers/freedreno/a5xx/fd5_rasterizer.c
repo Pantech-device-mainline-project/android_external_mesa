@@ -72,6 +72,7 @@ fd5_rasterizer_state_create(struct pipe_context *pctx,
 //      so->gras_cl_clip_cntl |=
 //            A5XX_GRAS_CL_CLIP_CNTL_ZNEAR_CLIP_DISABLE |
 //            A5XX_GRAS_CL_CLIP_CNTL_ZFAR_CLIP_DISABLE;
+   so->gras_cl_clip_cntl |= A5XX_GRAS_CL_CNTL_VP_CLIP_CODE_IGNORE;
    if (cso->clip_halfz)
       so->gras_cl_clip_cntl |= A5XX_GRAS_CL_CNTL_ZERO_GB_SCALE_Z;
 
