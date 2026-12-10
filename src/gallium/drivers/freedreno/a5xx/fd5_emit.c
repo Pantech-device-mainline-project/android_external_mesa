@@ -1184,12 +1184,17 @@ fd5_emit_state(struct fd_context *ctx, struct fd_ringbuffer *ring,
                    &ctx->constbuf[MESA_SHADER_FRAGMENT], fp);
       }
 
-      if (reload || (ctx->dirty_shader[MESA_SHADER_FRAGMENT] & FD_DIRTY_SHADER_SSBO))
+      /* The buffers and the images share the slots of the SSBO state, the
+       * images after the buffers of the program: both again when the
+       * program changes.
+       */
+      if (reload || (ctx->dirty_shader[MESA_SHADER_FRAGMENT] &
+                     (FD_DIRTY_SHADER_SSBO | FD_DIRTY_SHADER_IMAGE |
+                      FD_DIRTY_SHADER_PROG))) {
          emit_ssbos(ctx, ring, SB4_SSBO, &ctx->shaderbuf[MESA_SHADER_FRAGMENT],
                   fp);
-
-      if (reload || (ctx->dirty_shader[MESA_SHADER_FRAGMENT] & FD_DIRTY_SHADER_IMAGE))
          fd5_emit_images(ctx, ring, MESA_SHADER_FRAGMENT, fp);
+      }
    }
 }
 
@@ -1233,12 +1238,12 @@ fd5_emit_cs_state(struct fd_context *ctx, struct fd_ringbuffer *ring,
       emit_ubos(ctx, ring, SB4_CS_UBO, 0, 0, &ctx->constbuf[MESA_SHADER_COMPUTE],
                 cp);
 
-   if (dirty & FD_DIRTY_SHADER_SSBO)
+   if (dirty &
+       (FD_DIRTY_SHADER_SSBO | FD_DIRTY_SHADER_IMAGE | FD_DIRTY_SHADER_PROG)) {
       emit_ssbos(ctx, ring, SB4_CS_SSBO, &ctx->shaderbuf[MESA_SHADER_COMPUTE],
                  cp);
-
-   if (dirty & (FD_DIRTY_SHADER_PROG | FD_DIRTY_SHADER_IMAGE))
       fd5_emit_images(ctx, ring, MESA_SHADER_COMPUTE, cp);
+   }
 }
 
 static uint32_t
