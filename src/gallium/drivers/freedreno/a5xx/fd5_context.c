@@ -81,6 +81,14 @@ fd5_context_create(struct pipe_screen *pscreen, void *priv,
 
    util_blitter_set_texture_multisample(fd5_ctx->base.blitter, true);
 
+   /* The small a5xx parts do not interpolate the texture coordinates the
+    * same on both sides of the diagonal of a quad: a nearest blit drawn as
+    * two triangles takes some rows and columns from the next texel
+    * (dEQP-GLES3.functional.fbo.blit.rect.nearest_consistency_*).
+    */
+   if (screen->info->props.small_a5xx)
+      fd5_ctx->base.blitter->use_single_triangle = true;
+
    fd5_ctx->vsc_size_mem =
       fd_bo_new(screen->dev, 0x1000, 0, "vsc_size");
 
