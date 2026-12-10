@@ -140,7 +140,6 @@ files_libfreedreno = files(
   'a5xx/fd5_draw.h',
   'a5xx/fd5_emit.c',
   'a5xx/fd5_emit.h',
-  'a5xx/fd5_format.c',
   'a5xx/fd5_format.h',
   'a5xx/fd5_gmem.c',
   'a5xx/fd5_gmem.h',

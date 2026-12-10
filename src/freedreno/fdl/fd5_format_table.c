@@ -6,10 +6,9 @@
  *    Rob Clark <robclark@freedesktop.org>
  */
 
-#include "pipe/p_defines.h"
 #include "util/format/u_format.h"
 
-#include "fd5_format.h"
+#include "fd5_format_table.h"
 
 /* Specifies the table of all the formats and their features. Also supplies
  * the helpers that look up various data in those tables.
