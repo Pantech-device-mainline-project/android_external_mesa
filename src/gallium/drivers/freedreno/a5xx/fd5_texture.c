@@ -210,13 +210,25 @@ fd5_sampler_view_create(struct pipe_context *pctx, struct pipe_resource *prsc,
       so->texconst3 = A5XX_TEX_CONST_3_ARRAY_PITCH(rsc->layout.layer_size);
       so->texconst5 = A5XX_TEX_CONST_5_DEPTH(layers / 6);
       break;
-   case PIPE_TEXTURE_3D:
+   case PIPE_TEXTURE_3D: {
+      /* The size that the slices of the smaller levels are no smaller
+       * than.  None when the slices of the level are already of that size:
+       * given as large as the slices of the level 0 of a texture of 2x2x2,
+       * the second slice of the level 0 was not read from where it is
+       * (dEQP-GLES3.functional.texture.specification.texstorage3d.size.
+       * 3d_2x2x2_2_levels).
+       */
+      uint32_t min_layersz = fd_resource_slice(rsc, prsc->last_level)->size0;
+
+      if (min_layersz >= fd_resource_slice(rsc, lvl)->size0)
+         min_layersz = 0;
+
       so->texconst3 =
-         A5XX_TEX_CONST_3_MIN_LAYERSZ(
-            fd_resource_slice(rsc, prsc->last_level)->size0) |
+         A5XX_TEX_CONST_3_MIN_LAYERSZ(min_layersz) |
          A5XX_TEX_CONST_3_ARRAY_PITCH(fd_resource_slice(rsc, lvl)->size0);
       so->texconst5 = A5XX_TEX_CONST_5_DEPTH(u_minify(prsc->depth0, lvl));
       break;
+   }
    default:
       so->texconst3 = 0x00000000;
       break;
