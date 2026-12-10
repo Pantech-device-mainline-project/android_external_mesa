@@ -672,16 +672,30 @@ fd5_emit_state(struct fd_context *ctx, struct fd_ringbuffer *ring,
       OUT_RING(ring, rasterizer->gras_su_point_minmax);
       OUT_RING(ring, rasterizer->gras_su_point_size);
 
-      OUT_PKT4(ring, REG_A5XX_GRAS_SU_POLY_OFFSET_SCALE, 3);
-      OUT_RING(ring, rasterizer->gras_su_poly_offset_scale);
-      OUT_RING(ring, rasterizer->gras_su_poly_offset_offset);
-      OUT_RING(ring, rasterizer->gras_su_poly_offset_clamp);
-
       OUT_PKT4(ring, REG_A5XX_PC_RASTER_CNTL, 1);
       OUT_RING(ring, rasterizer->pc_raster_cntl);
 
       OUT_PKT4(ring, REG_A5XX_GRAS_CL_CNTL, 1);
       OUT_RING(ring, rasterizer->gras_cl_clip_cntl);
+   }
+
+   if (dirty & (FD_DIRTY_RASTERIZER | FD_DIRTY_FRAMEBUFFER)) {
+      struct fd5_rasterizer_stateobj *rasterizer =
+         fd5_rasterizer_stateobj(ctx->rasterizer);
+      float units = ctx->rasterizer->offset_units;
+
+      /* With a float depth buffer a unit of the hardware is half of what
+       * GL has for one: PolygonOffset(0, 1) left the depth of half of the
+       * pixels as it was
+       * (dEQP-GLES3.functional.polygon_offset.float32_displacement_with_units).
+       */
+      if (pfb->zsbuf.texture && is_z32(pfb->zsbuf.format))
+         units *= 2.0f;
+
+      OUT_PKT4(ring, REG_A5XX_GRAS_SU_POLY_OFFSET_SCALE, 3);
+      OUT_RING(ring, rasterizer->gras_su_poly_offset_scale);
+      OUT_RING(ring, A5XX_GRAS_SU_POLY_OFFSET_OFFSET(units));
+      OUT_RING(ring, rasterizer->gras_su_poly_offset_clamp);
    }
 
    /* note: must come after program emit.. because there is some overlap
