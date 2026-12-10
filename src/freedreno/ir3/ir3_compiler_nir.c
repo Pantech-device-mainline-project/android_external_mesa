@@ -1841,10 +1841,19 @@ emit_intrinsic_image_size_tex(struct ir3_context *ctx,
 
    ir3_split_dest(b, tmp, sam, 0, 4);
 
+   /* The size of a cube has two components where its coordinates have
+    * three, and it has the array flag with no layer count to return: no
+    * more than what nir gave room for (the layer count was written after
+    * the end of dst).
+    */
+   bool layers = (flags & IR3_INSTR_A) && ncoords <= intr->def.num_components;
+
+   ncoords = MIN2(ncoords, intr->def.num_components);
+
    for (unsigned i = 0; i < ncoords; i++)
       dst[i] = tmp[i];
 
-   if (flags & IR3_INSTR_A) {
+   if (layers) {
       if (ctx->compiler->levels_add_one) {
          dst[ncoords - 1] = ir3_ADD_U(b, tmp[3], 0, create_immed(b, 1), 0);
       } else {
