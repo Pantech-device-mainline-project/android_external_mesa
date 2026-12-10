@@ -231,7 +231,7 @@ class A5xxGPUInfo(GPUInfo):
        have, in the size of their register file and how waves are
        allocated from it, and in where their SoC interleaves memory."""
     def __init__(self, gmem_size, num_sp_cores, highest_bank_bit,
-                 reg_size_vec4, wave_granularity):
+                 reg_size_vec4, wave_granularity, small_a5xx = False):
         super().__init__(
             CHIP.A5XX,
             gmem_align_w = 64,  gmem_align_h = 32,
@@ -248,6 +248,7 @@ class A5xxGPUInfo(GPUInfo):
             num_sp_cores = num_sp_cores,
             highest_bank_bit = highest_bank_bit,
         )
+        self.props.small_a5xx = small_a5xx
 
 
 class A6xxGPUInfo(GPUInfo):

@@ -99,6 +99,12 @@ struct fd_dev_info {
        */
       uint32_t reg_size_vec4;
 
+      /* A505, A506 and A508: the a5xx parts of one SP core and 136 KiB of
+       * GMEM. The limits and workarounds found on A505 apply to them only; the bigger a5xx parts keep the behaviour they had
+       * until they are tested.
+       */
+      bool small_a5xx;
+
       /* The size (in instrlen units (128 bytes)) of instruction cache where
        * we preload a shader. Loading more than this could trigger a hang
        * on gen3 and later.

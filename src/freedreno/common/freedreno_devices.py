@@ -61,14 +61,16 @@ add_gpus([
     ], A5xxGPUInfo(gmem_size = 128 * 1024 + 8 * 1024,
                    num_sp_cores = 1, highest_bank_bit = 14,
                    reg_size_vec4 = 64,
-                   wave_granularity = 1))
+                   wave_granularity = 1,
+                   small_a5xx = True))
 
 add_gpus([
         GPUId(508),
     ], A5xxGPUInfo(gmem_size = 128 * 1024 + 8 * 1024,
                    num_sp_cores = 1, highest_bank_bit = 14,
                    reg_size_vec4 = 64,
-                   wave_granularity = 2))
+                   wave_granularity = 2,
+                   small_a5xx = True))
 
 # FIXME: measure on the hardware
 add_gpus([
