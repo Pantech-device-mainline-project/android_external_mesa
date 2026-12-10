@@ -361,7 +361,7 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
        * dEQP-VK.spirv_assembly.instruction.graphics.8bit_storage.
        * 32struct_to_8struct.uniform_*_frag)
        */
-      if (compiler->gen == 5)
+      if (dev_info->props.small_a5xx)
          compiler->max_const_frag = 256;
 
       /* Note: this will have to change if/when we support tess+GS on

@@ -221,7 +221,8 @@ ir3_should_double_threadsize(struct ir3_shader_variant *v, unsigned regs_count)
     * registers faulted (dEQP-VK.ssbo.layout.*), and the blob has the
     * smaller one from 18 registers.
     */
-   if (compiler->gen == 5 && mesa_shader_stage_is_compute(v->type)) {
+   if (compiler->info->props.small_a5xx &&
+       mesa_shader_stage_is_compute(v->type)) {
       return v->local_size_variable ||
              v->local_size[0] * v->local_size[1] * v->local_size[2] > 256;
    }
@@ -246,7 +247,7 @@ ir3_should_double_threadsize(struct ir3_shader_variant *v, unsigned regs_count)
          /* a5xx: half of that, away from where the register file ends (the
           * hardware hangs past it)
           */
-         if (compiler->gen == 5)
+         if (compiler->info->props.small_a5xx)
             return regs_count * 4 <= compiler->reg_size_vec4;
 
          /* Check that doubling the threadsize wouldn't exceed the regfile size */
@@ -651,7 +652,7 @@ ir3_collect_info(struct ir3_shader_variant *v)
     * for the doubled threadsize.
     */
    unsigned regs_count_double = regs_count;
-   if (compiler->gen == 5)
+   if (compiler->info->props.small_a5xx)
       regs_count_double += (info->max_half_reg + 2) / 2;
 
    info->double_threadsize =

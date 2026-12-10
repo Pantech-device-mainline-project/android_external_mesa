@@ -2746,7 +2746,7 @@ calc_cs_barrier_reg_budget(struct ir3_shader_variant *v,
     * and 1 half run, 8 of them do not; 3 waves of 9 full and 2 half run, of
     * 9 and 4 do not).
     */
-   if (fd_dev_gpu_id(compiler->dev_id) == 505) {
+   if (compiler->info->props.small_a5xx) {
       unsigned threads_per_wg =
          v->local_size_variable
             ? compiler->max_variable_workgroup_size
@@ -2942,7 +2942,7 @@ ir3_ra(struct ir3_shader_variant *v)
     * fewer fibers in flight. The long fragment shaders wait for the texture
     * unit, which is where the fibers in flight are worth the most.
     */
-   if (v->compiler->gen == 5) {
+   if (v->compiler->info->props.small_a5xx) {
       ctx->full.size =
          MIN2(ctx->full.size, MAX2(ALIGN_POT(max_pressure.full, 4 * 2), 4 * 2));
       ctx->half.size =

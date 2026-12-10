@@ -1545,7 +1545,7 @@ emit_intrinsic_atomic_shared(struct ir3_context *ctx, nir_intrinsic_instr *intr)
     * blob has it: with another register, workgroups of more than 256
     * invocations that wait at a barrier after it fault.
     */
-   if (ctx->compiler->gen == 5 &&
+   if (ctx->compiler->info->props.small_a5xx &&
        nir_intrinsic_atomic_op(intr) != nir_atomic_op_cmpxchg)
       ir3_reg_tie(atomic->dsts[0], atomic->srcs[1]);
 
@@ -2143,7 +2143,7 @@ emit_intrinsic_barrier(struct ir3_context *ctx, nir_intrinsic_instr *intr)
        * blob has them: fence.l for the shared memory, then fence.g for
        * the buffers and the images.
        */
-      if (ctx->compiler->gen == 5) {
+      if (ctx->compiler->info->props.small_a5xx) {
          bool shared = modes & nir_var_mem_shared;
          bool global = modes & (nir_var_mem_ssbo | nir_var_image |
                                 nir_var_mem_global);

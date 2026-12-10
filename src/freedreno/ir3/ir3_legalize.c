@@ -796,7 +796,7 @@ legalize_block(struct ir3_legalize_ctx *ctx, struct ir3_block *block)
        * loads hid it. The blob has the result of each load waited for
        * right after it.
        */
-      if (ctx->compiler->gen == 5) {
+      if (ctx->compiler->info->props.small_a5xx) {
          if (prev_load && n->opc != prev_load) {
             if (opc_cat(n->opc) == 0 && n->opc != OPC_NOP) {
                last_n = insert_nop_flags(ctx, state, last_n, &build,

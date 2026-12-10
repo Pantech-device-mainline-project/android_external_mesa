@@ -145,7 +145,7 @@ fallback_use_bypass(struct fd_batch *batch)
     * pass).  Draw those in system memory.  The depth-only ones (shadow
     * maps) keep GMEM, which is faster for them.
     */
-   if (batch->ctx->screen->gpu_id == 505 && pfb->nr_cbufs > 0 &&
+   if (batch->ctx->screen->info->props.small_a5xx && pfb->nr_cbufs > 0 &&
        pfb->samples <= 1)
       return true;
 

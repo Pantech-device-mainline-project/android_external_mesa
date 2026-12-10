@@ -287,7 +287,7 @@ fd_init_shader_caps(struct fd_screen *screen)
        * lighting passes, which take a quarter less GPU time with the loads
        * in 32 bits.
        */
-      caps->glsl_16bit_load_dst = !is_a5xx(screen);
+      caps->glsl_16bit_load_dst = !screen->info->props.small_a5xx;
 
       caps->max_texture_samplers =
       caps->max_sampler_views = 16;
