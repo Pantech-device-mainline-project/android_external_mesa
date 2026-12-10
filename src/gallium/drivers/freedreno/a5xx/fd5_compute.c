@@ -167,6 +167,16 @@ fd5_launch_grid(struct fd_context *ctx,
       OUT_RING(ring, CP_EXEC_CS_2_NGROUPS_Y(info->grid[1]));
       OUT_RING(ring, CP_EXEC_CS_3_NGROUPS_Z(info->grid[2]));
    }
+
+   /* What was written is to be seen by what comes after: the next
+    * dispatch of the batch, or the command of an indirect one, could read
+    * what was there before
+    * (dEQP-GLES31.functional.compute.indirect_dispatch.*.multi_dispatch*
+    * failed).
+    */
+   fd5_event_write(ctx->batch, ring, CACHE_FLUSH_TS, true);
+
+   fd5_cache_flush(ctx->batch, ring);
 }
 
 static void
