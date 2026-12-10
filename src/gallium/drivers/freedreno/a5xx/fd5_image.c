@@ -234,6 +234,14 @@ fd5_emit_images(struct fd_context *ctx, struct fd_ringbuffer *ring,
    unsigned enabled_mask = so->enabled_mask;
    const struct ir3_ibo_mapping *m = &v->image_mapping;
 
+   /* Only the images of the shader: one left bound by what was drawn
+    * before has no slot in it, and was written over the first buffer of a
+    * shader with none
+    * (dEQP-GLES31.functional.layout_binding.ssbo.fragment_binding_* after
+    * layout_binding.image.*).
+    */
+   enabled_mask &= BITFIELD_MASK(v->num_uavs - v->num_ssbos);
+
    while (enabled_mask) {
       unsigned index = u_bit_scan(&enabled_mask);
       struct fd5_image img;
