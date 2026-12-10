@@ -1,0 +1,730 @@
+/*
+ * Copyright © 2026 hiru
+ * SPDX-License-Identifier: MIT
+ */
+
+/* The shaders: SPIR-V to NIR by the runtime, NIR to the instructions of a5xx
+ * by ir3
+ */
+
+#include "dr_shader.h"
+
+#include "nir.h"
+#include "nir_builder.h"
+#include "spirv/nir_spirv.h"
+
+#include "ir3/ir3_compiler.h"
+#include "ir3/ir3_nir.h"
+
+#include "util/blob.h"
+#include "util/mesa-blake3.h"
+#include "vk_nir_convert_ycbcr.h"
+#include "vk_pipeline.h"
+
+#include "dr_bo.h"
+#include "dr_cmd_buffer.h"
+#include "dr_descriptor_set.h"
+#include "dr_device.h"
+#include "dr_physical_device.h"
+
+static const struct nir_shader_compiler_options *
+dr_get_nir_options(struct vk_physical_device *vk_pdev, mesa_shader_stage stage,
+                   const struct vk_pipeline_robustness_state *rs)
+{
+   struct dr_physical_device *pdev =
+      container_of(vk_pdev, struct dr_physical_device, vk);
+
+   return ir3_get_compiler_options(pdev->compiler);
+}
+
+static struct spirv_to_nir_options
+dr_get_spirv_options(struct vk_physical_device *vk_pdev,
+                     mesa_shader_stage stage,
+                     const struct vk_pipeline_robustness_state *rs)
+{
+   return (struct spirv_to_nir_options) {
+      /* the slot of the buffer and the offset, see
+       * dr_nir_lower_descriptors.c
+       */
+      .ubo_addr_format = nir_address_format_32bit_index_offset,
+      .ssbo_addr_format = nir_address_format_32bit_index_offset,
+      .phys_ssbo_addr_format = nir_address_format_64bit_global,
+      .push_const_addr_format = nir_address_format_logical,
+      .shared_addr_format = nir_address_format_32bit_offset,
+      .global_addr_format = nir_address_format_64bit_global,
+      .min_ubo_alignment = 64,
+      .min_ssbo_alignment = 4,
+   };
+}
+
+/* The fine derivatives as the plain ones: DSXPP and DSYPP give nonsense on
+ * Adreno 505, whose DSX and DSY take each pixel's own neighbour
+ */
+static bool
+lower_fine_derivative(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   switch (intr->intrinsic) {
+   case nir_intrinsic_ddx_fine:
+      intr->intrinsic = nir_intrinsic_ddx;
+      return true;
+   case nir_intrinsic_ddy_fine:
+      intr->intrinsic = nir_intrinsic_ddy;
+      return true;
+   default:
+      return false;
+   }
+}
+
+
+static void
+dr_preprocess_nir(struct vk_physical_device *vk_pdev, nir_shader *nir,
+                  const struct vk_pipeline_robustness_state *rs)
+{
+   struct dr_physical_device *pdev =
+      container_of(vk_pdev, struct dr_physical_device, vk);
+
+   if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+      bool progress = false;
+      NIR_PASS(progress, nir, nir_lower_terminate_to_demote);
+      if (progress) {
+         NIR_PASS(_, nir, nir_lower_halt_to_return);
+         NIR_PASS(_, nir, nir_lower_returns);
+      }
+   }
+
+   /* ir3 counts the bindful buffers in these, which the descriptor lowering
+    * sets
+    */
+   nir->info.num_ubos = 0;
+   nir->info.num_ssbos = 0;
+
+   NIR_PASS(_, nir, nir_lower_global_vars_to_local);
+   NIR_PASS(_, nir, nir_opt_find_array_copies);
+   NIR_PASS(_, nir, nir_opt_copy_prop_vars);
+   NIR_PASS(_, nir, nir_opt_dce);
+
+   if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+      /* ir3 has gl_PrimitiveID in a varying */
+      const nir_lower_sysvals_to_varyings_options sysval_options = {
+         .primitive_id = true,
+      };
+      NIR_PASS(_, nir, nir_lower_sysvals_to_varyings, &sysval_options);
+   }
+
+   NIR_PASS(_, nir, nir_lower_var_copies);
+   NIR_PASS(_, nir, nir_opt_copy_prop_vars);
+   NIR_PASS(_, nir, nir_opt_combine_stores, nir_var_all);
+   NIR_PASS(_, nir, nir_lower_system_values);
+   NIR_PASS(_, nir, nir_lower_is_helper_invocation);
+   if (!debug_get_bool_option("DORAJI_DSXPP", false))
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_fine_derivative,
+               nir_metadata_all, NULL);
+
+   struct ir3_optimize_options optimize_options = { 0 };
+   ir3_optimize_loop(pdev->compiler, &optimize_options, nir);
+}
+
+/* What of the state of a graphics pipeline its shaders are compiled for */
+struct dr_compile_state {
+   bool multiview;
+   /* the FS run for each sample */
+   bool sample_shading;
+   /* more than a sample: the sample and centroid inputs not those of the
+    * pixel
+    */
+   bool msaa;
+};
+
+static struct dr_compile_state
+dr_compile_state(const struct vk_graphics_pipeline_state *state)
+{
+   return (struct dr_compile_state) {
+      .multiview = state && state->mv && state->mv->view_mask,
+      .sample_shading = state && state->ms && state->ms->sample_shading_enable,
+      .msaa = state && state->ms && state->ms->rasterization_samples != 1,
+   };
+}
+
+static void
+dr_hash_state(struct vk_physical_device *vk_pdev,
+              const struct vk_graphics_pipeline_state *state,
+              const struct vk_features *enabled_features,
+              VkShaderStageFlags stages, blake3_hash blake3_out)
+{
+   struct mesa_blake3 blake3;
+   const struct dr_compile_state cstate = dr_compile_state(state);
+
+   _mesa_blake3_init(&blake3);
+   _mesa_blake3_update(&blake3, &cstate, sizeof(cstate));
+   _mesa_blake3_final(&blake3, blake3_out);
+}
+
+static void
+shared_type_info(const struct glsl_type *type, unsigned *size, unsigned *align)
+{
+   assert(glsl_type_is_vector_or_scalar(type));
+
+   unsigned comp_size =
+      glsl_type_is_boolean(type) ? 4 : glsl_get_bit_size(type) / 8;
+   unsigned length = glsl_get_vector_elements(type);
+   *size = comp_size * length;
+   *align = comp_size;
+}
+
+/* The push constants to the constants of the shader, at push_vec4 */
+static bool
+lower_push_constant(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   const uint32_t *push_vec4 = data;
+
+   if (intr->intrinsic != nir_intrinsic_load_push_constant)
+      return false;
+
+   b->cursor = nir_before_instr(&intr->instr);
+
+   uint32_t base = nir_intrinsic_base(intr);
+   assert(base % 4 == 0);
+
+   nir_def *load =
+      nir_load_const_ir3(b, intr->num_components, intr->def.bit_size,
+                         nir_ushr_imm(b, intr->src[0].ssa, 2),
+                         .base = *push_vec4 * 4 + base / 4);
+   nir_def_replace(&intr->def, load);
+   return true;
+}
+
+static const struct vk_shader_ops dr_shader_ops;
+
+static void
+dr_shader_destroy(struct vk_device *vk_dev, struct vk_shader *vk_shader,
+                  const VkAllocationCallbacks *alloc)
+{
+   struct dr_device *dev = container_of(vk_dev, struct dr_device, vk);
+   struct dr_shader *shader = container_of(vk_shader, struct dr_shader, vk);
+
+   if (shader->bo) {
+      dr_bo_destroy(dev, shader->bo);
+      simple_mtx_destroy(&shader->bake_mutex);
+   }
+   if (shader->pvtmem.bo)
+      dr_bo_destroy(dev, shader->pvtmem.bo);
+   ralloc_free(shader->variant);
+   vk_shader_free(vk_dev, alloc, vk_shader);
+}
+
+/* The instructions and the constant data where the GPU reads them, and the
+ * private memory
+ */
+static VkResult
+dr_shader_upload(struct dr_device *dev, struct dr_shader *shader)
+{
+   const struct ir3_shader_variant *v = shader->variant;
+   VkResult result;
+
+   /* the programs of a fragment shader after its instructions */
+   const bool bakes = shader->vk.stage == MESA_SHADER_FRAGMENT;
+   shader->baked_offset = align(v->info.size, 64);
+   const uint32_t size =
+      shader->baked_offset +
+      (bakes ? DR_BAKED_PROGRAMS * DR_BAKED_PROGRAM_DW * 4 : 0);
+
+   shader->serial = p_atomic_inc_return(&dev->shader_serial);
+   result = dr_bo_create(dev, align(size, 4096), "shader", &shader->bo);
+   if (result != VK_SUCCESS)
+      return result;
+   simple_mtx_init(&shader->bake_mutex, mtx_plain);
+   result = dr_bo_map(dev, shader->bo);
+   if (result != VK_SUCCESS)
+      return result;
+   memcpy(shader->bo->map, v->bin, v->info.size);
+
+   if (v->pvtmem_size) {
+      const struct fd_dev_info *info = dev->pdev->info;
+
+      shader->pvtmem.per_fiber_size = v->pvtmem_size;
+      shader->pvtmem.per_sp_size =
+         align(v->pvtmem_size * info->fibers_per_sp, 1 << 12);
+
+      result = dr_bo_create(dev,
+                            shader->pvtmem.per_sp_size * info->num_sp_cores,
+                            "pvtmem", &shader->pvtmem.bo);
+      if (result != VK_SUCCESS)
+         return result;
+   }
+
+   return VK_SUCCESS;
+}
+
+/* A vertex shader with no position hangs the GPU: it gets one of zeros */
+static void
+dr_nir_write_position(nir_shader *nir)
+{
+   nir_foreach_shader_out_variable(var, nir) {
+      if (var->data.location == VARYING_SLOT_POS)
+         return;
+   }
+
+   nir_variable *pos = nir_variable_create(nir, nir_var_shader_out,
+                                           glsl_vec4_type(), "dr_pos");
+   pos->data.location = VARYING_SLOT_POS;
+
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_builder b = nir_builder_at(nir_after_impl(impl));
+   nir_store_var(&b, pos, nir_imm_zero(&b, 4, 32), 0xf);
+   nir_progress(true, impl, nir_metadata_control_flow);
+}
+
+/* The view index of multiview, which a5xx has not: the VS reads it from its
+ * driver params (ir3's sw_multiview) and passes it to the FS in a varying
+ * the API leaves to the driver
+ */
+#define DR_VARYING_SLOT_VIEW_INDEX VARYING_SLOT_VAR31
+
+struct dr_view_index_state {
+   bool multiview;
+   nir_variable *var;
+};
+
+static bool
+lower_fs_view_index(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   struct dr_view_index_state *state = data;
+
+   if (intr->intrinsic != nir_intrinsic_load_view_index)
+      return false;
+
+   b->cursor = nir_before_instr(&intr->instr);
+
+   /* of a render pass of no multiview: 0 */
+   if (!state->multiview) {
+      nir_def_replace(&intr->def, nir_imm_int(b, 0));
+      return true;
+   }
+
+   if (!state->var) {
+      state->var = nir_variable_create(b->shader, nir_var_shader_in,
+                                       glsl_uint_type(), "dr_view_index");
+      state->var->data.location = DR_VARYING_SLOT_VIEW_INDEX;
+      state->var->data.interpolation = INTERP_MODE_FLAT;
+   }
+
+   nir_def_replace(&intr->def, nir_load_var(b, state->var));
+   return true;
+}
+
+static void
+dr_nir_lower_view_index(nir_shader *nir, bool multiview)
+{
+   if (nir->info.stage == MESA_SHADER_VERTEX && multiview) {
+      nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+      nir_variable *out =
+         nir_variable_create(nir, nir_var_shader_out, glsl_uint_type(),
+                             "dr_view_index");
+      out->data.location = DR_VARYING_SLOT_VIEW_INDEX;
+      out->data.interpolation = INTERP_MODE_FLAT;
+
+      nir_builder b = nir_builder_at(nir_after_impl(impl));
+      nir_store_var(&b, out, nir_load_view_index(&b), 0x1);
+      nir_progress(true, impl, nir_metadata_control_flow);
+   } else if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+      struct dr_view_index_state state = { .multiview = multiview };
+      nir_shader_intrinsics_pass(nir, lower_fs_view_index,
+                                 nir_metadata_control_flow, &state);
+   }
+}
+
+/* the conversion from Y'CbCr of an immutable sampler of the layout */
+static const struct vk_ycbcr_conversion_state *
+dr_ycbcr_lookup(const void *data, uint32_t set, uint32_t binding,
+                uint32_t array_index)
+{
+   const struct vk_shader_compile_info *info = data;
+
+   if (set >= info->set_layout_count || !info->set_layouts[set])
+      return NULL;
+
+   const struct dr_descriptor_set_layout *layout =
+      dr_descriptor_set_layout(info->set_layouts[set]);
+   if (binding >= layout->binding_count)
+      return NULL;
+
+   const struct dr_descriptor_set_binding_layout *bl = &layout->binding[binding];
+   if (!bl->ycbcr || array_index >= bl->array_size)
+      return NULL;
+
+   return &bl->ycbcr[array_index];
+}
+
+static VkResult
+dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
+                  const struct dr_compile_state *cstate,
+                  const VkAllocationCallbacks *alloc,
+                  struct vk_shader **shader_out)
+{
+   struct ir3_compiler *compiler = dev->pdev->compiler;
+   nir_shader *nir = info->nir;
+
+   struct dr_shader *shader =
+      vk_shader_zalloc(&dev->vk, &dr_shader_ops, info->stage, alloc,
+                       sizeof(*shader));
+   if (!shader) {
+      ralloc_free(nir);
+      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+   }
+
+   if (nir->info.stage == MESA_SHADER_VERTEX)
+      dr_nir_write_position(nir);
+   /* fetches from the texels under the fragment, of the layer of its view:
+    * without layered rendering the only layers there are
+    */
+   if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+      nir_foreach_variable_with_modes(var, nir,
+                                      nir_var_uniform | nir_var_image) {
+         const struct glsl_type *type = glsl_without_array(var->type);
+         if (glsl_type_is_image(type) &&
+             (glsl_get_sampler_dim(type) == GLSL_SAMPLER_DIM_SUBPASS ||
+              glsl_get_sampler_dim(type) == GLSL_SAMPLER_DIM_SUBPASS_MS))
+            shader->reads_input_attachments = true;
+      }
+      const nir_input_attachment_options ia_options = {
+         .use_view_id_for_layer = true,
+      };
+      NIR_PASS(_, nir, nir_lower_input_attachments, &ia_options);
+   }
+   dr_nir_lower_view_index(nir, cstate->multiview);
+
+   /* sampleShadingEnable: the inputs at the samples, which have the shader
+    * run for each
+    */
+   if (nir->info.stage == MESA_SHADER_FRAGMENT && cstate->sample_shading) {
+      nir->info.fs.uses_sample_shading = true;
+      nir_foreach_shader_in_variable(var, nir) {
+         if (!var->data.centroid)
+            var->data.sample = true;
+      }
+   }
+
+   /* an input of the sample qualifier: the shader run for each sample too,
+    * which a5xx does when the shader has the sample id
+    */
+   if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+      nir_foreach_shader_in_variable(var, nir) {
+         if (var->data.sample)
+            nir->info.fs.uses_sample_shading = true;
+      }
+   }
+
+   /* the push constants of all the stages, from 0 */
+   uint32_t push_size = 0;
+   for (uint32_t i = 0; i < info->push_constant_range_count; i++) {
+      const VkPushConstantRange *range = &info->push_constant_ranges[i];
+      push_size = MAX2(push_size, range->offset + range->size);
+   }
+   shader->push_dwords = DIV_ROUND_UP(push_size, 4);
+
+   struct ir3_const_allocations const_allocs = { 0 };
+   uint32_t push_vec4 = 0;
+   if (shader->push_dwords) {
+      ir3_const_alloc(&const_allocs, IR3_CONST_ALLOC_PUSH_CONSTS,
+                      align(DIV_ROUND_UP(shader->push_dwords, 4),
+                            compiler->const_upload_unit),
+                      compiler->const_upload_unit);
+      push_vec4 =
+         const_allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4;
+   }
+
+   NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_push_const,
+            nir_address_format_32bit_offset);
+   NIR_PASS(_, nir, nir_vk_lower_ycbcr_tex, dr_ycbcr_lookup, info);
+   NIR_PASS(_, nir, dr_nir_lower_descriptors, info, &shader->slots);
+   NIR_PASS(_, nir, nir_lower_explicit_io,
+            nir_var_mem_ubo | nir_var_mem_ssbo,
+            nir_address_format_32bit_index_offset);
+   /* the base and the offset apart, as the global loads of ir3 take them */
+   NIR_PASS(_, nir, nir_convert_address_format, nir_var_mem_global,
+            nir_address_format_64bit_global,
+            nir_address_format_64bit_global_32bit_offset);
+   NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_global,
+            nir_address_format_64bit_global_32bit_offset);
+
+   if (nir->info.stage == MESA_SHADER_COMPUTE) {
+      NIR_PASS(_, nir, nir_lower_vars_to_explicit_types, nir_var_mem_shared,
+               shared_type_info);
+      NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_shared,
+               nir_address_format_32bit_offset);
+
+      if (nir->info.zero_initialize_shared_memory &&
+          nir->info.shared_size > 0) {
+         NIR_PASS(_, nir, nir_zero_initialize_shared_memory,
+                  align(nir->info.shared_size, 16), 16);
+      }
+
+      const struct nir_lower_compute_system_values_options cs_options = {
+         .has_base_workgroup_id = true,
+      };
+      NIR_PASS(_, nir, nir_lower_compute_system_values, &cs_options);
+   }
+
+   ir3_nir_lower_io_vars_to_temporaries(nir);
+
+   nir_assign_io_var_locations(nir, nir_var_shader_in);
+   nir_assign_io_var_locations(nir, nir_var_shader_out);
+
+   /* the constants are loaded in whole dwords */
+   const nir_lower_mem_access_bit_sizes_options mem_options = {
+      .callback = ir3_mem_access_size_align,
+      .modes = nir_var_mem_push_const | nir_var_mem_ubo,
+   };
+   NIR_PASS(_, nir, nir_lower_mem_access_bit_sizes, &mem_options);
+
+   ir3_nir_lower_io(nir);
+
+   NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_push_constant,
+            nir_metadata_control_flow, &push_vec4);
+
+   nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+
+   const struct ir3_shader_nir_options nir_options = { 0 };
+   ir3_finalize_nir(compiler, &nir_options, nir);
+
+   const struct ir3_shader_options options = {
+      .api_wavesize = IR3_SINGLE_OR_DOUBLE,
+      .real_wavesize = IR3_SINGLE_OR_DOUBLE,
+      .push_consts_type = shader->push_dwords ? IR3_PUSH_CONSTS_PER_STAGE
+                                              : IR3_PUSH_CONSTS_NONE,
+      .push_consts_base = 0,
+      .push_consts_dwords = shader->push_dwords,
+      .const_allocs = const_allocs,
+      .min_num_textures = shader->slots.count[DR_SLOT_TEX],
+      .nir_options = nir_options,
+   };
+
+   /* takes the NIR */
+   struct ir3_shader *ir3 = ir3_shader_from_nir(compiler, nir, &options);
+   const struct ir3_shader_key key = {
+      .sw_multiview = cstate->multiview && info->stage == MESA_SHADER_VERTEX,
+      .msaa = cstate->msaa && info->stage == MESA_SHADER_FRAGMENT,
+   };
+
+   shader->variant = ir3_shader_create_variant(ir3, &key, false);
+   ir3_shader_destroy(ir3);
+
+   VkResult result;
+   if (!shader->variant) {
+      result = vk_errorf(dev, VK_ERROR_UNKNOWN, "ir3 failed to compile");
+      goto fail;
+   }
+
+   result = dr_shader_upload(dev, shader);
+   if (result != VK_SUCCESS)
+      goto fail;
+
+   *shader_out = &shader->vk;
+   return VK_SUCCESS;
+
+fail:
+   dr_shader_destroy(&dev->vk, &shader->vk, alloc);
+   return result;
+}
+
+static VkResult
+dr_compile(struct vk_device *vk_dev, uint32_t shader_count,
+           struct vk_shader_compile_info *infos,
+           const struct vk_graphics_pipeline_state *state,
+           const struct vk_features *enabled_features,
+           const VkAllocationCallbacks *alloc,
+           struct vk_shader **shaders_out)
+{
+   struct dr_device *dev = container_of(vk_dev, struct dr_device, vk);
+   VkResult result = VK_SUCCESS;
+   const struct dr_compile_state cstate = dr_compile_state(state);
+
+   for (uint32_t i = 0; i < shader_count; i++) {
+      if (result == VK_SUCCESS) {
+         result = dr_compile_shader(dev, &infos[i], &cstate, alloc,
+                                    &shaders_out[i]);
+      } else {
+         /* the NIR is ours whatever happens */
+         ralloc_free(infos[i].nir);
+         shaders_out[i] = NULL;
+      }
+   }
+
+   if (result != VK_SUCCESS) {
+      for (uint32_t i = 0; i < shader_count; i++) {
+         if (shaders_out[i])
+            dr_shader_destroy(vk_dev, shaders_out[i], alloc);
+         shaders_out[i] = NULL;
+      }
+   }
+
+   return result;
+}
+
+/* What a shader is besides its variant, then the variant: for the pipeline
+ * caches
+ */
+static bool
+dr_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
+                    struct blob *blob)
+{
+   const struct dr_shader *shader =
+      container_of(vk_shader, struct dr_shader, vk);
+
+   blob_write_uint32(blob, vk_shader->stage);
+   blob_write_bytes(blob, &shader->slots, sizeof(shader->slots));
+   blob_write_uint32(blob, shader->push_dwords);
+   blob_write_uint8(blob, shader->reads_input_attachments);
+   dr_variant_write(blob, shader->variant);
+
+   return !blob->out_of_memory;
+}
+
+static VkResult
+dr_shader_deserialize(struct vk_device *vk_dev, struct blob_reader *blob,
+                      uint32_t binary_version,
+                      const VkAllocationCallbacks *alloc,
+                      struct vk_shader **shader_out)
+{
+   struct dr_device *dev = container_of(vk_dev, struct dr_device, vk);
+   const mesa_shader_stage stage = blob_read_uint32(blob);
+
+   if (blob->overrun || stage >= MESA_SHADER_STAGES)
+      return vk_error(dev, VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT);
+
+   struct dr_shader *shader =
+      vk_shader_zalloc(vk_dev, &dr_shader_ops, stage, alloc, sizeof(*shader));
+   if (!shader)
+      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   blob_copy_bytes(blob, &shader->slots, sizeof(shader->slots));
+   shader->push_dwords = blob_read_uint32(blob);
+   shader->reads_input_attachments = blob_read_uint8(blob);
+   if (!blob->overrun)
+      shader->variant = dr_variant_read(blob, dev->pdev->compiler);
+
+   VkResult result;
+   if (blob->overrun || !shader->variant) {
+      result = vk_error(dev, VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT);
+      goto fail;
+   }
+
+   result = dr_shader_upload(dev, shader);
+   if (result != VK_SUCCESS)
+      goto fail;
+
+   *shader_out = &shader->vk;
+   return VK_SUCCESS;
+
+fail:
+   dr_shader_destroy(vk_dev, &shader->vk, alloc);
+   return result;
+}
+
+static VkResult
+dr_shader_get_executable_properties(
+   struct vk_device *vk_dev, const struct vk_shader *vk_shader,
+   uint32_t *executable_count, VkPipelineExecutablePropertiesKHR *properties)
+{
+   struct dr_shader *shader = container_of(vk_shader, struct dr_shader, vk);
+   VK_OUTARRAY_MAKE_TYPED(VkPipelineExecutablePropertiesKHR, out, properties,
+                          executable_count);
+
+   vk_outarray_append_typed(VkPipelineExecutablePropertiesKHR, &out, props) {
+      props->stages = mesa_to_vk_shader_stage(vk_shader->stage);
+      VK_COPY_STR(props->name, _mesa_shader_stage_to_abbrev(vk_shader->stage));
+      VK_PRINT_STR(props->description, "%s shader",
+                   _mesa_shader_stage_to_string(vk_shader->stage));
+      props->subgroupSize = shader->variant->info.subgroup_size;
+   }
+
+   return vk_outarray_status(&out);
+}
+
+static VkResult
+dr_shader_get_executable_statistics(
+   struct vk_device *vk_dev, const struct vk_shader *vk_shader,
+   uint32_t executable_index, uint32_t *statistic_count,
+   VkPipelineExecutableStatisticKHR *statistics)
+{
+   *statistic_count = 0;
+   return VK_SUCCESS;
+}
+
+static VkResult
+dr_shader_get_executable_internal_representations(
+   struct vk_device *vk_dev, const struct vk_shader *vk_shader,
+   uint32_t executable_index, uint32_t *ir_count,
+   VkPipelineExecutableInternalRepresentationKHR *irs)
+{
+   *ir_count = 0;
+   return VK_SUCCESS;
+}
+
+static const struct vk_shader_ops dr_shader_ops = {
+   .destroy = dr_shader_destroy,
+   .serialize = dr_shader_serialize,
+   .get_executable_properties = dr_shader_get_executable_properties,
+   .get_executable_statistics = dr_shader_get_executable_statistics,
+   .get_executable_internal_representations =
+      dr_shader_get_executable_internal_representations,
+};
+
+static void
+dr_cmd_bind_shaders(struct vk_command_buffer *vk_cmd, uint32_t stage_count,
+                    const mesa_shader_stage *stages,
+                    struct vk_shader **const shaders)
+{
+   struct dr_cmd_buffer *cmd = container_of(vk_cmd, struct dr_cmd_buffer, vk);
+
+   for (uint32_t i = 0; i < stage_count; i++) {
+      struct dr_shader *shader =
+         shaders[i] ? container_of(shaders[i], struct dr_shader, vk) : NULL;
+
+      if (stages[i] >= ARRAY_SIZE(cmd->state.shaders))
+         continue;
+      cmd->state.shaders[stages[i]] = shader;
+   }
+
+   cmd->state.dirty |= DR_DIRTY_PROGRAM;
+}
+
+const struct vk_device_shader_ops dr_device_shader_ops = {
+   .get_nir_options = dr_get_nir_options,
+   .get_spirv_options = dr_get_spirv_options,
+   .preprocess_nir = dr_preprocess_nir,
+   .hash_state = dr_hash_state,
+   .compile = dr_compile,
+   .deserialize = dr_shader_deserialize,
+   .cmd_bind_shaders = dr_cmd_bind_shaders,
+   .cmd_set_dynamic_graphics_state = vk_cmd_set_dynamic_graphics_state,
+};
+
+VkResult
+dr_device_init_shaders(struct dr_device *dev)
+{
+   nir_builder b = nir_builder_init_simple_shader(
+      MESA_SHADER_FRAGMENT, ir3_get_compiler_options(dev->pdev->compiler),
+      "dr_empty_fs");
+   struct vk_shader_compile_info info = {
+      .stage = MESA_SHADER_FRAGMENT,
+      .nir = b.shader,
+   };
+   struct vk_shader *shader;
+
+   const struct dr_compile_state none = { 0 };
+   VkResult result =
+      dr_compile_shader(dev, &info, &none, &dev->vk.alloc, &shader);
+   if (result != VK_SUCCESS)
+      return result;
+
+   dev->empty_fs = container_of(shader, struct dr_shader, vk);
+   return VK_SUCCESS;
+}
+
+void
+dr_device_finish_shaders(struct dr_device *dev)
+{
+   if (dev->empty_fs)
+      dr_shader_destroy(&dev->vk, &dev->empty_fs->vk, &dev->vk.alloc);
+}

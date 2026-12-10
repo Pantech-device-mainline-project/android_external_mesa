@@ -1,0 +1,33 @@
+/*
+ * Copyright © 2026 hiru
+ * SPDX-License-Identifier: MIT
+ */
+
+#ifndef DR_BO_H
+#define DR_BO_H
+
+#include "dr_common.h"
+
+/* A buffer object of the kernel, at an address of the GPU the kernel gave */
+struct dr_bo {
+   uint32_t handle;
+   uint64_t size;
+   uint64_t iova;
+   void *map;
+
+   /* the memories the BO is imported to more than once share it */
+   uint32_t refcnt;
+
+   /* in dr_device::bos, which every submit hands the kernel */
+   struct list_head link;
+   uint32_t submit_index;
+};
+
+VkResult dr_bo_create(struct dr_device *dev, uint64_t size, const char *name,
+                      struct dr_bo **out);
+VkResult dr_bo_import(struct dr_device *dev, int fd, struct dr_bo **out);
+int dr_bo_export(struct dr_device *dev, struct dr_bo *bo);
+void dr_bo_destroy(struct dr_device *dev, struct dr_bo *bo);
+VkResult dr_bo_map(struct dr_device *dev, struct dr_bo *bo);
+
+#endif /* DR_BO_H */

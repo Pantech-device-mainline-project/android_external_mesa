@@ -1,0 +1,161 @@
+/*
+ * Copyright © 2016 Rob Clark <robclark@freedesktop.org>
+ * Copyright © 2026 hiru
+ * SPDX-License-Identifier: MIT
+ *
+ * The samplers of a5xx, as fd5_texture.c and fd5_emit.c have them.
+ */
+
+#include "dr_sampler.h"
+
+#include "util/half_float.h"
+#include "util/u_math.h"
+
+#include "dr_cs.h"
+#include "dr_device.h"
+
+static enum a5xx_tex_clamp
+dr_tex_clamp(VkSamplerAddressMode mode)
+{
+   switch (mode) {
+   case VK_SAMPLER_ADDRESS_MODE_REPEAT:
+      return A5XX_TEX_REPEAT;
+   case VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT:
+      return A5XX_TEX_MIRROR_REPEAT;
+   case VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE:
+      return A5XX_TEX_CLAMP_TO_EDGE;
+   case VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER:
+      return A5XX_TEX_CLAMP_TO_BORDER;
+   case VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE:
+      /* of the power of two sizes alone: not reported */
+      return A5XX_TEX_MIRROR_CLAMP;
+   default:
+      UNREACHABLE("bad address mode");
+   }
+}
+
+static enum a5xx_tex_filter
+dr_tex_filter(VkFilter filter, bool aniso)
+{
+   if (filter == VK_FILTER_LINEAR)
+      return aniso ? A5XX_TEX_ANISO : A5XX_TEX_LINEAR;
+   return A5XX_TEX_NEAREST;
+}
+
+static void
+dr_bcolor_init(struct dr_bcolor *e, const VkClearColorValue *value, bool is_int)
+{
+   memset(e, 0, sizeof(*e));
+
+   for (unsigned c = 0; c < 4; c++) {
+      if (is_int) {
+         e->fp32[c] = value->uint32[c];
+         e->fp16[c] = CLAMP(value->int32[c], -32768, 65535);
+         continue;
+      }
+
+      const float f = value->float32[c];
+      const float f_u = CLAMP(f, 0.0f, 1.0f);
+      const float f_s = CLAMP(f, -1.0f, 1.0f);
+
+      e->fp32[c] = fui(f);
+      e->fp16[c] = _mesa_float_to_half(f);
+      e->srgb[c] = _mesa_float_to_half(f_u);
+      e->ui16[c] = f_u * 0xffff;
+      e->si16[c] = f_s * 0x7fff;
+      e->ui8[c] = f_u * 0xff;
+      e->si8[c] = f_s * 0x7f;
+      if (c == 1)
+         e->rgb565 |= (int)(f_u * 0x3f) << 5;
+      else if (c < 3)
+         e->rgb565 |= (int)(f_u * 0x1f) << (c ? 11 : 0);
+      if (c == 3)
+         e->rgb5a1 |= (f_u > 0.5f) ? 0x8000 : 0;
+      else
+         e->rgb5a1 |= (int)(f_u * 0x1f) << (c * 5);
+      if (c == 3)
+         e->rgb10a2 |= (uint32_t)(f_u * 0x3) << 30;
+      else
+         e->rgb10a2 |= (uint32_t)(f_u * 0x3ff) << (c * 10);
+      e->rgba4 |= (int)(f_u * 0xf) << (c * 4);
+      if (c == 0)
+         e->z24 = f_u * 0xffffff;
+   }
+}
+
+void
+dr_sampler_desc_init(struct dr_sampler_desc *desc,
+                     const struct vk_sampler_state *state)
+{
+   const bool aniso_on = state->anisotropy_enable && state->max_anisotropy > 1;
+   const unsigned aniso =
+      aniso_on ? util_last_bit(MIN2((unsigned)state->max_anisotropy >> 1, 8))
+               : 0;
+   /* 4.8 fixed point, which is cut rather than saturated */
+   const float max_lod = 4095.0f / 256.0f;
+
+   memset(desc, 0, sizeof(*desc));
+
+   desc->samp[0] =
+      COND(state->mipmap_mode == VK_SAMPLER_MIPMAP_MODE_LINEAR,
+           A5XX_TEX_SAMP_0_MIPFILTER_LINEAR_NEAR) |
+      A5XX_TEX_SAMP_0_XY_MAG(dr_tex_filter(state->mag_filter, aniso)) |
+      A5XX_TEX_SAMP_0_XY_MIN(dr_tex_filter(state->min_filter, aniso)) |
+      A5XX_TEX_SAMP_0_ANISO(aniso) |
+      A5XX_TEX_SAMP_0_WRAP_S(dr_tex_clamp(state->address_mode_u)) |
+      A5XX_TEX_SAMP_0_WRAP_T(dr_tex_clamp(state->address_mode_v)) |
+      A5XX_TEX_SAMP_0_WRAP_R(dr_tex_clamp(state->address_mode_w)) |
+      A5XX_TEX_SAMP_0_LOD_BIAS(CLAMP(state->mip_lod_bias, -16.0f, max_lod));
+
+   desc->samp[1] =
+      COND(state->unnormalized_coordinates, A5XX_TEX_SAMP_1_UNNORM_COORDS) |
+      A5XX_TEX_SAMP_1_MIN_LOD(CLAMP(state->min_lod, 0.0f, max_lod)) |
+      A5XX_TEX_SAMP_1_MAX_LOD(CLAMP(state->max_lod, 0.0f, max_lod));
+
+   /* where the stock driver has it, as a6xx: VkSamplerReductionMode is in its
+    * order
+    */
+   desc->samp[2] = A5XX_TEX_SAMP_2_REDUCTION_MODE(state->reduction_mode);
+
+   /* VkCompareOp is in the order of adreno_compare_func */
+   if (state->compare_enable)
+      desc->samp[1] |= A5XX_TEX_SAMP_1_COMPARE_FUNC(state->compare_op);
+
+   const bool is_int = state->border_color == VK_BORDER_COLOR_INT_TRANSPARENT_BLACK ||
+                       state->border_color == VK_BORDER_COLOR_INT_OPAQUE_BLACK ||
+                       state->border_color == VK_BORDER_COLOR_INT_OPAQUE_WHITE ||
+                       state->border_color == VK_BORDER_COLOR_INT_CUSTOM_EXT;
+   dr_bcolor_init(&desc->bcolor, &state->border_color_value, is_int);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+dr_CreateSampler(VkDevice _device, const VkSamplerCreateInfo *pCreateInfo,
+                 const VkAllocationCallbacks *pAllocator, VkSampler *pSampler)
+{
+   VK_FROM_HANDLE(dr_device, dev, _device);
+
+   struct dr_sampler *sampler =
+      vk_sampler_create(&dev->vk, pCreateInfo, pAllocator, sizeof(*sampler));
+   if (!sampler)
+      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   struct vk_sampler_state state;
+   vk_sampler_state_init(&state, pCreateInfo);
+   dr_sampler_desc_init(&sampler->desc, &state);
+
+   *pSampler = dr_sampler_to_handle(sampler);
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_DestroySampler(VkDevice _device, VkSampler _sampler,
+                  const VkAllocationCallbacks *pAllocator)
+{
+   VK_FROM_HANDLE(dr_device, dev, _device);
+   VK_FROM_HANDLE(dr_sampler, sampler, _sampler);
+
+   if (!sampler)
+      return;
+
+   vk_sampler_destroy(&dev->vk, pAllocator, &sampler->vk);
+}

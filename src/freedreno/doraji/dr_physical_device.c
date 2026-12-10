@@ -1,0 +1,575 @@
+/*
+ * Copyright © 2026 hiru
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "dr_physical_device.h"
+
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <xf86drm.h>
+
+#include "common/freedreno_uuid.h"
+#include "git_sha1.h"
+#include "ir3/ir3_compiler.h"
+#include "util/os_misc.h"
+
+#include "vk_drm_syncobj.h"
+#include "util/detect_os.h"
+#if DETECT_OS_ANDROID
+#include "vk_android.h"
+#endif
+
+#include "dr_drm.h"
+#include "dr_entrypoints.h"
+#include "dr_instance.h"
+
+/* The counter of CP_ALWAYS_ON_COUNTER: 19.2 MHz */
+#define DR_ALWAYS_ON_FREQUENCY 19200000
+
+static void
+dr_get_device_extensions(const struct dr_physical_device *pdev,
+                         struct vk_device_extension_table *ext)
+{
+   *ext = (struct vk_device_extension_table) {
+      /* what apps such as DevCheck read the driver from */
+      /* promoted to 1.1 and 1.2 */
+      .KHR_8bit_storage = true,
+      .KHR_16bit_storage = true,
+      .KHR_bind_memory2 = true,
+      .KHR_buffer_device_address = true,
+      .KHR_create_renderpass2 = true,
+      .KHR_dedicated_allocation = true,
+      .KHR_depth_stencil_resolve = true,
+      .KHR_descriptor_update_template = true,
+      .KHR_driver_properties = true,
+      .KHR_get_memory_requirements2 = true,
+      .KHR_image_format_list = true,
+      .KHR_imageless_framebuffer = true,
+      .KHR_maintenance1 = true,
+      .KHR_maintenance2 = true,
+      .KHR_maintenance3 = true,
+      .KHR_multiview = true,
+      .KHR_relaxed_block_layout = true,
+      .KHR_sampler_mirror_clamp_to_edge = true,
+      .KHR_separate_depth_stencil_layouts = true,
+      .KHR_shader_draw_parameters = true,
+      .KHR_sampler_ycbcr_conversion = true,
+      .KHR_shader_float16_int8 = true,
+      .KHR_shader_float_controls = true,
+      .KHR_shader_subgroup_extended_types = true,
+      .KHR_spirv_1_4 = true,
+      .KHR_storage_buffer_storage_class = true,
+      .KHR_timeline_semaphore = true,
+      .KHR_uniform_buffer_standard_layout = true,
+      .KHR_variable_pointers = true,
+      .KHR_vulkan_memory_model = true,
+      .EXT_host_query_reset = true,
+      .EXT_scalar_block_layout = true,
+      .EXT_sampler_filter_minmax = true,
+      .EXT_separate_stencil_usage = true,
+
+      .KHR_push_descriptor = true,
+
+      /* shared as dma-bufs and sync files: for the window systems */
+      .KHR_external_memory = true,
+      .KHR_external_memory_fd = true,
+      .EXT_external_memory_dma_buf = true,
+      .KHR_external_semaphore = true,
+      .KHR_external_semaphore_fd = true,
+      .KHR_external_fence = true,
+      .KHR_external_fence_fd = true,
+      .EXT_queue_family_foreign = true,
+#if DETECT_OS_ANDROID
+      .ANDROID_native_buffer = vk_android_get_ugralloc() != NULL,
+#endif
+   };
+}
+
+/* whether all of the formats from first to last can be sampled */
+static bool
+dr_formats_sampled(VkFormat first, VkFormat last)
+{
+   for (VkFormat f = first; f <= last; f++) {
+      VkFormatProperties3 props3 = {
+         .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3,
+      };
+      VkFormatProperties2 props = {
+         .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
+         .pNext = &props3,
+      };
+      dr_GetPhysicalDeviceFormatProperties2(VK_NULL_HANDLE, f, &props);
+      if (!(props3.optimalTilingFeatures &
+            VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT))
+         return false;
+   }
+   return true;
+}
+
+static void
+dr_get_features(const struct dr_physical_device *pdev,
+                struct vk_features *features)
+{
+   *features = (struct vk_features) {
+      .robustBufferAccess = true,
+      .fullDrawIndexUint32 = true,
+      .imageCubeArray = true,
+      .independentBlend = true,
+      .sampleRateShading = true,
+      .dualSrcBlend = true,
+      .logicOp = true,
+      .multiDrawIndirect = true,
+      .drawIndirectFirstInstance = true,
+      .depthClamp = true,
+      .depthBiasClamp = true,
+      .fillModeNonSolid = true,
+      .largePoints = true,
+      .alphaToOne = true,
+      .samplerAnisotropy = true,
+      .textureCompressionETC2 =
+         dr_formats_sampled(VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK,
+                            VK_FORMAT_EAC_R11G11_SNORM_BLOCK),
+      .textureCompressionASTC_LDR =
+         dr_formats_sampled(VK_FORMAT_ASTC_4x4_UNORM_BLOCK,
+                            VK_FORMAT_ASTC_12x12_SRGB_BLOCK),
+      .textureCompressionBC =
+         dr_formats_sampled(VK_FORMAT_BC1_RGB_UNORM_BLOCK,
+                            VK_FORMAT_BC7_SRGB_BLOCK),
+      .occlusionQueryPrecise = true,
+      .vertexPipelineStoresAndAtomics = true,
+      .fragmentStoresAndAtomics = true,
+      .shaderImageGatherExtended = true,
+      .shaderStorageImageExtendedFormats = true,
+      .shaderStorageImageWriteWithoutFormat = true,
+      .shaderUniformBufferArrayDynamicIndexing = true,
+      .shaderSampledImageArrayDynamicIndexing = true,
+      .shaderStorageBufferArrayDynamicIndexing = true,
+      .shaderStorageImageArrayDynamicIndexing = true,
+      .shaderClipDistance = true,
+      .shaderCullDistance = true,
+      .shaderInt16 = true,
+      .inheritedQueries = true,
+
+      /* Vulkan 1.1: of multiview, the draws repeated for each view */
+      .multiview = true,
+      .shaderDrawParameters = true,
+      /* the 8- and 16-bit accesses of ir3 for a5xx: 32-bit ones, the stores
+       * atomics on the dword
+       */
+      .storageBuffer16BitAccess = true,
+      /* the planes as textures of their own, converted by the shader */
+      .samplerYcbcrConversion = true,
+      .variablePointersStorageBuffer = true,
+      .variablePointers = true,
+
+      /* Vulkan 1.2 */
+      .samplerMirrorClampToEdge = true,
+      .samplerFilterMinmax = true,
+      .shaderUniformTexelBufferArrayDynamicIndexing = true,
+      .shaderStorageTexelBufferArrayDynamicIndexing = true,
+      .scalarBlockLayout = true,
+      .storageBuffer8BitAccess = true,
+      .shaderInt8 = true,
+      .bufferDeviceAddress = true,
+      .vulkanMemoryModel = true,
+      .vulkanMemoryModelDeviceScope = true,
+      .vulkanMemoryModelAvailabilityVisibilityChains = true,
+      .uniformBufferStandardLayout = true,
+      .shaderSubgroupExtendedTypes = true,
+      .separateDepthStencilLayouts = true,
+      .hostQueryReset = true,
+      .imagelessFramebuffer = true,
+      .timelineSemaphore = true,
+      .subgroupBroadcastDynamicId = true,
+   };
+}
+
+static uint64_t
+dr_system_heap_size(void)
+{
+   uint64_t total = 0;
+
+   os_get_total_physical_memory(&total);
+
+   /* as the other Mesa drivers of shared memory: leave the system some */
+   return total <= 4ull * 1024 * 1024 * 1024 ? total / 2 : total / 4 * 3;
+}
+
+static void
+dr_get_properties(const struct dr_physical_device *pdev,
+                  struct vk_properties *props)
+{
+   const VkSampleCountFlags samples =
+      VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT;
+
+   *props = (struct vk_properties) {
+      .apiVersion = dr_api_version(pdev->info->chip),
+      .driverVersion = vk_get_driver_version(),
+      .vendorID = 0x5143, /* Qualcomm */
+      .deviceID = pdev->dev_id.gpu_id,
+      .deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+
+      /* Vulkan 1.0 limits, of the a5xx hardware */
+      .maxImageDimension1D = 1 << 14,
+      .maxImageDimension2D = 1 << 14,
+      .maxImageDimension3D = 1 << 11,
+      .maxImageDimensionCube = 1 << 14,
+      .maxImageArrayLayers = 1 << 11,
+      /* the texel coordinates of a buffer are of 16 bits */
+      .maxTexelBufferElements = 1 << 16,
+      .maxUniformBufferRange = 1 << 16,
+      .maxStorageBufferRange = 1 << 27,
+      .maxPushConstantsSize = 128,
+      .maxMemoryAllocationCount = UINT32_MAX,
+      .maxSamplerAllocationCount = 64 * 1024,
+      .bufferImageGranularity = 64, /* a cache line */
+      .maxBoundDescriptorSets = 4,
+      .maxPerStageDescriptorSamplers = 16,
+      .maxPerStageDescriptorUniformBuffers = 12,
+      .maxPerStageDescriptorStorageBuffers = 4,
+      .maxPerStageDescriptorSampledImages = 16,
+      .maxPerStageDescriptorStorageImages = 4,
+      .maxPerStageDescriptorInputAttachments = 4,
+      .maxPerStageResources = 128,
+      .maxDescriptorSetSamplers = 96,
+      .maxDescriptorSetUniformBuffers = 72,
+      .maxDescriptorSetUniformBuffersDynamic = 8,
+      .maxDescriptorSetStorageBuffers = 24,
+      .maxDescriptorSetStorageBuffersDynamic = 4,
+      .maxDescriptorSetSampledImages = 96,
+      .maxDescriptorSetStorageImages = 24,
+      .maxDescriptorSetInputAttachments = 4,
+      .maxVertexInputAttributes = 32,
+      .maxVertexInputBindings = 32,
+      .maxVertexInputAttributeOffset = 2047,
+      .maxVertexInputBindingStride = 2048,
+      .maxVertexOutputComponents = 124, /* VAR31 is the view index */
+      /* as the stock driver: 31 vec4 inputs of the fragment shader hang
+       * the GPU (dEQP-VK.pipeline.*.max_varyings.*)
+       */
+      .maxFragmentInputComponents = 112,
+      .maxFragmentOutputAttachments = 8,
+      .maxFragmentDualSrcAttachments = 1,
+      .maxFragmentCombinedOutputResources = 8 + 4 + 4,
+      .maxComputeSharedMemorySize = pdev->info->cs_shared_mem_size,
+      .maxComputeWorkGroupCount = { 65535, 65535, 65535 },
+      /* as the stock driver: more do not fit */
+      .maxComputeWorkGroupInvocations = 512,
+      .maxComputeWorkGroupSize = { 512, 512, 64 },
+      .subPixelPrecisionBits = 8,
+      .subTexelPrecisionBits = 8,
+      .mipmapPrecisionBits = 8,
+      .maxDrawIndexedIndexValue = UINT32_MAX,
+      .maxDrawIndirectCount = UINT32_MAX,
+      .maxSamplerLodBias = 4095.0f / 256.0f,
+      .maxSamplerAnisotropy = 16,
+      .maxViewports = 1,
+      .maxViewportDimensions = { 1 << 14, 1 << 14 },
+      .viewportBoundsRange = { INT16_MIN, INT16_MAX },
+      .viewportSubPixelBits = 8,
+      .minMemoryMapAlignment = 4096, /* a page */
+      .minTexelBufferOffsetAlignment = 64,
+      .minUniformBufferOffsetAlignment = 64,
+      .minStorageBufferOffsetAlignment = 64,
+      .minTexelOffset = -16,
+      .maxTexelOffset = 15,
+      .minTexelGatherOffset = -32,
+      .maxTexelGatherOffset = 31,
+      .minInterpolationOffset = -0.5f,
+      .maxInterpolationOffset = 0.4375f,
+      .subPixelInterpolationOffsetBits = 4,
+      .maxFramebufferWidth = 1 << 14,
+      .maxFramebufferHeight = 1 << 14,
+      .maxFramebufferLayers = 2048,
+      .framebufferColorSampleCounts = samples,
+      .framebufferDepthSampleCounts = samples,
+      .framebufferStencilSampleCounts = samples,
+      .framebufferNoAttachmentsSampleCounts = samples,
+      .maxColorAttachments = 8,
+      .sampledImageColorSampleCounts = samples,
+      .sampledImageIntegerSampleCounts = VK_SAMPLE_COUNT_1_BIT,
+      .sampledImageDepthSampleCounts = samples,
+      .sampledImageStencilSampleCounts = samples,
+      .storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT,
+      .maxSampleMaskWords = 1,
+      .timestampComputeAndGraphics = true,
+      .timestampPeriod = 1000000000.0f / DR_ALWAYS_ON_FREQUENCY,
+      .maxClipDistances = 8,
+      .maxCullDistances = 8,
+      .maxCombinedClipAndCullDistances = 8,
+      .discreteQueuePriorities = 2,
+      .pointSizeRange = { 1.0f, 4092.0f },
+      .lineWidthRange = { 1.0f, 1.0f },
+      /* GRAS_SU_POINT_SIZE: fixed point of 4 fractional bits */
+      .pointSizeGranularity = 0.0625f,
+      .lineWidthGranularity = 0.0f,
+      .strictLines = false,
+      .standardSampleLocations = true,
+      .optimalBufferCopyOffsetAlignment = 64,
+      .optimalBufferCopyRowPitchAlignment = 64,
+      .nonCoherentAtomSize = 64,
+
+      /* Vulkan 1.1: each invocation a subgroup of its own, as ir3 has a5xx */
+      .subgroupSize = 1,
+      .subgroupSupportedStages = VK_SHADER_STAGE_VERTEX_BIT |
+                                 VK_SHADER_STAGE_FRAGMENT_BIT |
+                                 VK_SHADER_STAGE_COMPUTE_BIT,
+      .subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT |
+                                     VK_SUBGROUP_FEATURE_VOTE_BIT |
+                                     VK_SUBGROUP_FEATURE_ARITHMETIC_BIT |
+                                     VK_SUBGROUP_FEATURE_BALLOT_BIT |
+                                     VK_SUBGROUP_FEATURE_SHUFFLE_BIT |
+                                     VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT |
+                                     VK_SUBGROUP_FEATURE_CLUSTERED_BIT,
+      .subgroupQuadOperationsInAllStages = false,
+
+      .maxMultiviewViewCount = 6,
+      .maxMultiviewInstanceIndex = (1u << 27) - 1,
+      .pointClippingBehavior = VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES,
+      .protectedNoFault = false,
+      .maxPerSetDescriptors = 1024,
+      .maxMemoryAllocationSize = MIN2(pdev->heap_size, 1ull << 31),
+
+      /* Vulkan 1.2: the resolves of vk_meta */
+      .supportedDepthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
+      .supportedStencilResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
+      .independentResolveNone = false,
+      .independentResolve = false,
+      .filterMinmaxSingleComponentFormats = false,
+      .filterMinmaxImageComponentMapping = false,
+      .maxTimelineSemaphoreValueDifference = UINT64_MAX,
+      .framebufferIntegerColorSampleCounts = VK_SAMPLE_COUNT_1_BIT,
+
+      /* VK_KHR_push_descriptor */
+      .maxPushDescriptors = 32,
+
+      /* VK_KHR_driver_properties */
+      .driverID = VK_DRIVER_ID_MESA_DORAJI,
+      .conformanceVersion = { 0, 0, 0, 0 },
+   };
+
+   snprintf(props->deviceName, sizeof(props->deviceName), "%s", pdev->name);
+   snprintf(props->driverName, sizeof(props->driverName), "doraji");
+   snprintf(props->driverInfo, sizeof(props->driverInfo),
+            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
+
+   fd_get_driver_uuid(props->driverUUID);
+   fd_get_device_uuid(props->deviceUUID, &pdev->dev_id);
+   /* the shaders are of this build of the driver for this GPU */
+   memcpy(props->pipelineCacheUUID, props->deviceUUID, VK_UUID_SIZE);
+   for (unsigned i = 0; i < VK_UUID_SIZE; i++)
+      props->pipelineCacheUUID[i] ^= props->driverUUID[i];
+}
+
+static VkResult
+dr_physical_device_init_kernel(struct dr_physical_device *pdev)
+{
+   struct vk_instance *instance = pdev->vk.instance;
+   uint64_t val;
+
+   if (dr_drm_get_param(pdev->fd, MSM_PARAM_GPU_ID, &val))
+      return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
+                               "could not get the GPU ID");
+   pdev->dev_id.gpu_id = val;
+
+   if (dr_drm_get_param(pdev->fd, MSM_PARAM_CHIP_ID, &val))
+      return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
+                               "could not get the chip ID");
+   pdev->dev_id.chip_id = val;
+
+   pdev->info = fd_dev_info_raw(&pdev->dev_id);
+   /* doraji is for Adreno 5xx: turnip has the others */
+   if (!pdev->info || pdev->info->chip != 5)
+      return VK_ERROR_INCOMPATIBLE_DRIVER;
+
+   if (dr_drm_get_param(pdev->fd, MSM_PARAM_GMEM_SIZE, &val))
+      return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
+                               "could not get the GMEM size");
+   pdev->gmem_size = val;
+   fd_dev_check_gmem_size(&pdev->dev_id, pdev->gmem_size);
+
+   if (dr_drm_get_param(pdev->fd, MSM_PARAM_GMEM_BASE, &val))
+      return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
+                               "could not get the GMEM base");
+   pdev->gmem_base = val;
+
+   pdev->priority_count =
+      dr_drm_get_param(pdev->fd, MSM_PARAM_PRIORITIES, &val) ? 1 : MAX2(val, 1);
+
+   /* 15 when the kernel does not say, as a5xx always had */
+   if (dr_drm_get_param(pdev->fd, MSM_PARAM_HIGHEST_BANK_BIT, &val) ||
+       val < 13 || val > 16)
+      val = 15;
+   pdev->highest_bank_bit = val;
+
+   const char *fd_name = fd_dev_name(&pdev->dev_id);
+   if (!strncmp(fd_name, "FD", 2))
+      snprintf(pdev->name, sizeof(pdev->name), "Adreno (TM) %s",
+               &fd_name[2]);
+   else
+      snprintf(pdev->name, sizeof(pdev->name), "%s", fd_name);
+
+   pdev->heap_size = dr_system_heap_size();
+
+   pdev->syncobj_type = vk_drm_syncobj_get_type(pdev->fd);
+   pdev->sync_types[0] = &pdev->syncobj_type;
+   if (!(pdev->syncobj_type.features & VK_SYNC_FEATURE_TIMELINE)) {
+      pdev->timeline_type = vk_sync_timeline_get_type(&pdev->syncobj_type);
+      pdev->sync_types[1] = &pdev->timeline_type.sync;
+   }
+   pdev->vk.supported_sync_types = pdev->sync_types;
+
+   return VK_SUCCESS;
+}
+
+VkResult
+dr_physical_device_try_create(struct vk_instance *vk_instance,
+                              struct _drmDevice *drm_device,
+                              struct vk_physical_device **out)
+{
+   struct dr_instance *instance =
+      container_of(vk_instance, struct dr_instance, vk);
+   VkResult result;
+
+   if (!(drm_device->available_nodes & (1 << DRM_NODE_RENDER)))
+      return VK_ERROR_INCOMPATIBLE_DRIVER;
+
+   const char *path = drm_device->nodes[DRM_NODE_RENDER];
+   int fd = open(path, O_RDWR | O_CLOEXEC);
+   if (fd < 0)
+      return VK_ERROR_INCOMPATIBLE_DRIVER;
+
+   drmVersionPtr version = drmGetVersion(fd);
+   if (!version) {
+      close(fd);
+      return VK_ERROR_INCOMPATIBLE_DRIVER;
+   }
+
+   /* 1.6 brought the syncobjs */
+   bool supported = !strcmp(version->name, "msm") &&
+                    version->version_major == 1 &&
+                    version->version_minor >= 6;
+   drmFreeVersion(version);
+   if (!supported) {
+      close(fd);
+      return VK_ERROR_INCOMPATIBLE_DRIVER;
+   }
+
+   struct dr_physical_device *pdev =
+      vk_zalloc(&instance->vk.alloc, sizeof(*pdev), 8,
+                VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
+   if (!pdev) {
+      close(fd);
+      return vk_error(instance, VK_ERROR_OUT_OF_HOST_MEMORY);
+   }
+
+   pdev->fd = fd;
+   snprintf(pdev->path, sizeof(pdev->path), "%s", path);
+   /* for the errors before vk_physical_device_init() */
+   pdev->vk.instance = &instance->vk;
+
+   result = dr_physical_device_init_kernel(pdev);
+   if (result != VK_SUCCESS)
+      goto fail;
+
+   const struct ir3_compiler_options ir3_options = {
+      .disable_cache = true,
+      .bindless_fb_read_descriptor = -1,
+      .bindless_fb_read_slot = -1,
+   };
+   pdev->compiler =
+      ir3_compiler_create(NULL, &pdev->dev_id, pdev->info, &ir3_options);
+   if (!pdev->compiler) {
+      result = vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
+                         "ir3 does not know the GPU");
+      goto fail;
+   }
+
+   struct vk_device_extension_table extensions;
+   struct vk_features features;
+   struct vk_properties properties;
+
+   dr_get_device_extensions(pdev, &extensions);
+   dr_get_features(pdev, &features);
+   dr_get_properties(pdev, &properties);
+
+   struct vk_physical_device_dispatch_table dispatch_table;
+   vk_physical_device_dispatch_table_from_entrypoints(
+      &dispatch_table, &dr_physical_device_entrypoints, true);
+
+   const struct vk_sync_type *const *sync_types = pdev->vk.supported_sync_types;
+   result = vk_physical_device_init(&pdev->vk, &instance->vk, &extensions,
+                                    &features, &properties, &dispatch_table);
+   if (result != VK_SUCCESS)
+      goto fail;
+   pdev->vk.supported_sync_types = sync_types;
+
+   *out = &pdev->vk;
+   return VK_SUCCESS;
+
+fail:
+   if (pdev->compiler)
+      ir3_compiler_destroy(pdev->compiler);
+   close(fd);
+   vk_free(&instance->vk.alloc, pdev);
+   return result;
+}
+
+void
+dr_physical_device_destroy(struct vk_physical_device *vk_pdev)
+{
+   struct dr_physical_device *pdev =
+      container_of(vk_pdev, struct dr_physical_device, vk);
+
+   vk_physical_device_finish(&pdev->vk);
+   ir3_compiler_destroy(pdev->compiler);
+   close(pdev->fd);
+   vk_free(&pdev->vk.instance->alloc, pdev);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_GetPhysicalDeviceQueueFamilyProperties2(
+   VkPhysicalDevice physicalDevice,
+   uint32_t *pQueueFamilyPropertyCount,
+   VkQueueFamilyProperties2 *pQueueFamilyProperties)
+{
+   VK_OUTARRAY_MAKE_TYPED(VkQueueFamilyProperties2, out,
+                          pQueueFamilyProperties, pQueueFamilyPropertyCount);
+
+   vk_outarray_append_typed(VkQueueFamilyProperties2, &out, p) {
+      p->queueFamilyProperties = (VkQueueFamilyProperties) {
+         .queueFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT |
+                       VK_QUEUE_TRANSFER_BIT,
+         .queueCount = 1,
+         .timestampValidBits = 48,
+         .minImageTransferGranularity = { 1, 1, 1 },
+      };
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_GetPhysicalDeviceMemoryProperties2(
+   VkPhysicalDevice physicalDevice,
+   VkPhysicalDeviceMemoryProperties2 *pMemoryProperties)
+{
+   VK_FROM_HANDLE(dr_physical_device, pdev, physicalDevice);
+   VkPhysicalDeviceMemoryProperties *props =
+      &pMemoryProperties->memoryProperties;
+
+   /* the GPU shares the memory of the system: one heap, written combined */
+   *props = (VkPhysicalDeviceMemoryProperties) {
+      .memoryHeapCount = 1,
+      .memoryHeaps[0] = {
+         .size = pdev->heap_size,
+         .flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
+      },
+      .memoryTypeCount = 1,
+      .memoryTypes[0] = {
+         .propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+         .heapIndex = 0,
+      },
+   };
+}

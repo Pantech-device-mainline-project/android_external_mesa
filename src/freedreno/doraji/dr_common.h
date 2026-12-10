@@ -1,0 +1,52 @@
+/*
+ * Copyright © 2026 hiru
+ * SPDX-License-Identifier: MIT
+ */
+
+#ifndef DR_COMMON_H
+#define DR_COMMON_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "util/list.h"
+#include "util/log.h"
+#include "util/macros.h"
+#include "util/simple_mtx.h"
+#include "util/u_math.h"
+
+#include "vk_alloc.h"
+#include "vk_log.h"
+#include "vk_object.h"
+#include "vk_util.h"
+
+#include "dr_entrypoints.h"
+
+/* The highest version of the API doraji implements, for the instance */
+#define DR_API_VERSION VK_MAKE_VERSION(1, 2, VK_HEADER_VERSION)
+
+/* The version of the API of a device, by its generation */
+static inline uint32_t
+dr_api_version(unsigned chip)
+{
+   switch (chip) {
+   case 3:
+      break;
+   case 4:
+      break;
+   case 5:
+      return DR_API_VERSION;
+   }
+   return 0;
+}
+
+struct dr_instance;
+struct dr_physical_device;
+struct dr_device;
+struct dr_queue;
+struct dr_bo;
+struct dr_cs;
+struct dr_cmd_buffer;
+
+#endif /* DR_COMMON_H */
