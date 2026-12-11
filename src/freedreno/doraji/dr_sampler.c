@@ -44,7 +44,7 @@ dr_tex_filter(VkFilter filter, bool aniso)
    return A5XX_TEX_NEAREST;
 }
 
-static void
+void
 dr_bcolor_init(struct dr_bcolor *e, const VkClearColorValue *value, bool is_int)
 {
    memset(e, 0, sizeof(*e));
@@ -83,6 +83,28 @@ dr_bcolor_init(struct dr_bcolor *e, const VkClearColorValue *value, bool is_int)
       if (c == 0)
          e->z24 = f_u * 0xffffff;
    }
+}
+
+/* The texture unit takes the border colour in the channels of the texture,
+ * before the swizzle of the format (see dr_image_view_descriptor())
+ */
+void
+dr_bcolor_order(VkClearColorValue *value, enum pipe_format format)
+{
+   if (format == PIPE_FORMAT_NONE || util_format_is_depth_or_stencil(format))
+      return;
+
+   const struct util_format_description *fdesc =
+      util_format_description(format);
+   const bool rev = fdesc->block.bits == 16 && fdesc->nr_channels == 4 &&
+                    fdesc->swizzle[3] == PIPE_SWIZZLE_X;
+   VkClearColorValue ordered = { 0 };
+   for (unsigned j = 0; j < 4; j++) {
+      const unsigned c = fdesc->swizzle[j];
+      if (c <= PIPE_SWIZZLE_W)
+         ordered.uint32[rev ? 3 - c : c] = value->uint32[j];
+   }
+   *value = ordered;
 }
 
 void
@@ -152,26 +174,13 @@ dr_sampler_desc_init(struct dr_sampler_desc *desc,
             state->border_color_value.uint32[c];
    }
 
-   /* the texture unit takes it in the channels of the texture, before the
-    * swizzle of the format (see dr_image_view_descriptor()): put in there
-    * when the format is known
-    */
-   if (vk_border_color_is_custom(state->border_color) &&
-       state->format != VK_FORMAT_UNDEFINED) {
-      const enum pipe_format format = vk_format_to_pipe_format(state->format);
-      const struct util_format_description *fdesc =
-         util_format_description(format);
-      const bool rev = !util_format_is_depth_or_stencil(format) &&
-                       fdesc->block.bits == 16 && fdesc->nr_channels == 4 &&
-                       fdesc->swizzle[3] == PIPE_SWIZZLE_X;
-      if (!util_format_is_depth_or_stencil(format)) {
-         VkClearColorValue ordered = { 0 };
-         for (unsigned j = 0; j < 4; j++) {
-            const unsigned c = fdesc->swizzle[j];
-            if (c <= PIPE_SWIZZLE_W)
-               ordered.uint32[rev ? 3 - c : c] = value.uint32[j];
-         }
-         value = ordered;
+   if (vk_border_color_is_custom(state->border_color)) {
+      if (state->format != VK_FORMAT_UNDEFINED) {
+         dr_bcolor_order(&value, vk_format_to_pipe_format(state->format));
+      } else {
+         desc->bcolor_formatless = true;
+         desc->bcolor_int = is_int;
+         desc->bcolor_value = value;
       }
    }
    dr_bcolor_init(&desc->bcolor, &value, is_int);

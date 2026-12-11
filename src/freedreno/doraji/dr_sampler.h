@@ -8,6 +8,7 @@
 
 #include "dr_common.h"
 
+#include "util/format/u_formats.h"
 #include "vk_sampler.h"
 
 /* The border colour of a sampler, in all the forms the texture units take
@@ -34,6 +35,12 @@ struct PACKED dr_bcolor {
 struct dr_sampler_desc {
    uint32_t samp[4];
    struct dr_bcolor bcolor;
+   /* a custom border colour without format: put in the order of the format
+    * of the texture at the draw (dr_emit_textures())
+    */
+   bool bcolor_formatless;
+   bool bcolor_int;
+   VkClearColorValue bcolor_value;
 };
 
 struct dr_sampler {
@@ -41,6 +48,11 @@ struct dr_sampler {
 
    struct dr_sampler_desc desc;
 };
+
+void dr_bcolor_init(struct dr_bcolor *e, const VkClearColorValue *value,
+                    bool is_int);
+
+void dr_bcolor_order(VkClearColorValue *value, enum pipe_format format);
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(dr_sampler, vk.base, VkSampler,
                                VK_OBJECT_TYPE_SAMPLER)

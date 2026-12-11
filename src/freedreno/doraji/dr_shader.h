@@ -68,7 +68,15 @@ struct dr_slot_map {
    struct dr_slot ubo[DR_MAX_UBOS];
    struct dr_slot ssbo[DR_MAX_SSBOS];
    struct dr_slot image[DR_MAX_IMAGES];
+   /* the texture slot each sampler slot is used with, for the border
+    * colour of the samplers without format: DR_SAMP_TEX_NONE when not
+    * known or of more than one
+    */
+   uint8_t samp_tex[DR_MAX_SAMP];
 };
+
+#define DR_SAMP_TEX_NONE 0xff
+#define DR_SAMP_TEX_MANY 0xfe
 
 /* The program state of the draws of a fragment shader with a vertex shader,
  * written once (dr_cmd_draw.c): in the BO of the fragment shader, after the

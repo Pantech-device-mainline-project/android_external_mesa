@@ -210,6 +210,8 @@ lower_tex(nir_builder *b, nir_tex_instr *tex, struct lower_state *s)
       }
    }
 
+   const int tex_off_idx =
+      nir_tex_instr_src_index(tex, nir_tex_src_texture_offset);
    samp_idx = nir_tex_instr_src_index(tex, nir_tex_src_sampler_deref);
    if (samp_idx >= 0) {
       nir_deref_instr *deref = nir_src_as_deref(tex->src[samp_idx].src);
@@ -218,6 +220,14 @@ lower_tex(nir_builder *b, nir_tex_instr *tex, struct lower_state *s)
       if (nir_scalar_is_const(nir_get_scalar(slot, 0))) {
          tex->sampler_index = nir_scalar_as_uint(nir_get_scalar(slot, 0));
          nir_tex_instr_remove_src(tex, samp_idx);
+
+         uint8_t *t = &s->map->samp_tex[tex->sampler_index];
+         const uint8_t used = tex_off_idx < 0 ? tex->texture_index
+                                              : DR_SAMP_TEX_MANY;
+         if (*t == DR_SAMP_TEX_NONE)
+            *t = used;
+         else if (*t != used)
+            *t = DR_SAMP_TEX_MANY;
       } else {
          nir_src_rewrite(&tex->src[samp_idx].src, slot);
          tex->src[samp_idx].src_type = nir_tex_src_sampler_offset;
@@ -361,6 +371,7 @@ dr_nir_lower_descriptors(nir_shader *nir,
    };
 
    memset(map, 0, sizeof(*map));
+   memset(map->samp_tex, DR_SAMP_TEX_NONE, sizeof(map->samp_tex));
 
    bool progress = nir_shader_instructions_pass(nir, lower_instr,
                                                 nir_metadata_control_flow, &s);

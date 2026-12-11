@@ -25,6 +25,10 @@ struct dr_image_desc {
    uint32_t tex[DR_TEX_CONST_DWORDS];
    uint32_t ssbo0[4];
    uint32_t ssbo1[2];
+   /* the format of a sampled view (enum pipe_format), for the border colour
+    * of the samplers without format (dr_emit_textures())
+    */
+   uint32_t format;
    uint64_t base;
 };
 

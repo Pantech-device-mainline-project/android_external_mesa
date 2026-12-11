@@ -326,6 +326,17 @@ dr_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
                         A5XX_TEX_SAMP_2_BCOLOR_OFFSET(bcolor_first + i);
       samp[i * 4 + 3] = desc->samp[3];
       bcolor[i] = desc->bcolor;
+
+      /* of a sampler without format, in the order of the texture */
+      const uint8_t t = map->samp_tex[i];
+      if (desc->bcolor_formatless && t < map->count[DR_SLOT_TEX]) {
+         const struct dr_image_desc *img = dr_slot_desc(ds, &map->tex[t]);
+         if (img && img->format != PIPE_FORMAT_NONE) {
+            VkClearColorValue value = desc->bcolor_value;
+            dr_bcolor_order(&value, img->format);
+            dr_bcolor_init(&bcolor[i], &value, desc->bcolor_int);
+         }
+      }
    }
 
    uint32_t con_reg, samp_reg, count_reg;
