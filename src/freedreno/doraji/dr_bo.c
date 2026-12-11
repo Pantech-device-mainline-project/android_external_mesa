@@ -10,6 +10,9 @@
 #include <unistd.h>
 #include <xf86drm.h>
 
+#include "vk_debug_utils.h"
+#include "vk_physical_device.h"
+
 #include "dr_device.h"
 #include "dr_drm.h"
 
@@ -40,6 +43,10 @@ dr_bo_create(struct dr_device *dev, uint64_t size, const char *name,
       dr_drm_gem_set_name(dev->fd, bo->handle, name);
 
    bo->refcnt = 1;
+
+   vk_address_binding_report(dev->vk.physical->instance, &dev->vk.base,
+                             bo->iova, bo->size,
+                             VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
 
    simple_mtx_lock(&dev->bo_mutex);
    list_addtail(&bo->link, &dev->bos);
@@ -129,9 +136,34 @@ dr_bo_destroy(struct dr_device *dev, struct dr_bo *bo)
    if (bo->map)
       munmap(bo->map, bo->size);
 
+   vk_address_binding_report(dev->vk.physical->instance, &dev->vk.base,
+                             bo->iova, bo->size,
+                             VK_DEVICE_ADDRESS_BINDING_TYPE_UNBIND_EXT);
+
    /* the kernel keeps it until the GPU is done with it */
    dr_drm_gem_close(dev->fd, bo->handle);
    vk_free(&dev->vk.alloc, bo);
+}
+
+/* a map of the BO at an address of the application (VK_EXT_map_memory_placed)
+ * besides the one of the driver
+ */
+VkResult
+dr_bo_map_placed(struct dr_device *dev, struct dr_bo *bo, uint64_t offset,
+                 uint64_t size, void *addr)
+{
+   uint64_t mmap_offset;
+
+   if (dr_drm_gem_info(dev->fd, bo->handle, MSM_INFO_GET_OFFSET,
+                       &mmap_offset))
+      return vk_error(dev, VK_ERROR_MEMORY_MAP_FAILED);
+
+   void *map = mmap(addr, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED,
+                    dev->fd, mmap_offset + offset);
+   if (map == MAP_FAILED)
+      return vk_error(dev, VK_ERROR_MEMORY_MAP_FAILED);
+
+   return VK_SUCCESS;
 }
 
 VkResult

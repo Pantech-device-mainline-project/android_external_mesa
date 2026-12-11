@@ -29,5 +29,7 @@ VkResult dr_bo_import(struct dr_device *dev, int fd, struct dr_bo **out);
 int dr_bo_export(struct dr_device *dev, struct dr_bo *bo);
 void dr_bo_destroy(struct dr_device *dev, struct dr_bo *bo);
 VkResult dr_bo_map(struct dr_device *dev, struct dr_bo *bo);
+VkResult dr_bo_map_placed(struct dr_device *dev, struct dr_bo *bo,
+                          uint64_t offset, uint64_t size, void *addr);
 
 #endif /* DR_BO_H */

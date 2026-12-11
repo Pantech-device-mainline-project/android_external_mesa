@@ -7,6 +7,10 @@
 
 #include "util/u_atomic.h"
 
+#include <sys/mman.h>
+
+#include "vk_debug_utils.h"
+
 #include <unistd.h>
 
 #include "dr_bo.h"
@@ -62,9 +66,18 @@ dr_AllocateMemory(VkDevice _device,
    }
 
    if (result != VK_SUCCESS) {
+      vk_device_memory_report_emit(&dev->vk, result, true, false, 0,
+                                   pAllocateInfo->allocationSize,
+                                   VK_OBJECT_TYPE_DEVICE_MEMORY, 0, 0);
       vk_device_memory_destroy(&dev->vk, pAllocator, &mem->vk);
       return result;
    }
+
+   vk_device_memory_report_emit(&dev->vk, VK_SUCCESS, true,
+                                mem->vk.import_handle_type != 0,
+                                mem->bo->handle,
+                                mem->bo->size, VK_OBJECT_TYPE_DEVICE_MEMORY,
+                                (uint64_t)(uintptr_t)mem, 0);
 
    *pMem = dr_device_memory_to_handle(mem);
    return VK_SUCCESS;
@@ -81,6 +94,13 @@ dr_FreeMemory(VkDevice _device, VkDeviceMemory _mem,
       return;
 
    p_atomic_add(&dev->pdev->heap_used, -(int64_t)mem->heap_size);
+   vk_device_memory_report_emit(&dev->vk, VK_SUCCESS, false,
+                                mem->vk.import_handle_type != 0,
+                                mem->bo->handle, mem->bo->size,
+                                VK_OBJECT_TYPE_DEVICE_MEMORY,
+                                (uint64_t)(uintptr_t)mem, 0);
+   if (mem->placed)
+      munmap(mem->placed, mem->placed_size);
    dr_bo_destroy(dev, mem->bo);
    vk_device_memory_destroy(&dev->vk, pAllocator, &mem->vk);
 }
@@ -91,6 +111,23 @@ dr_MapMemory2KHR(VkDevice _device, const VkMemoryMapInfoKHR *pMemoryMapInfo,
 {
    VK_FROM_HANDLE(dr_device, dev, _device);
    VK_FROM_HANDLE(dr_device_memory, mem, pMemoryMapInfo->memory);
+
+   if (pMemoryMapInfo->flags & VK_MEMORY_MAP_PLACED_BIT_EXT) {
+      const VkMemoryMapPlacedInfoEXT *placed =
+         vk_find_struct_const(pMemoryMapInfo->pNext,
+                              MEMORY_MAP_PLACED_INFO_EXT);
+      const uint64_t size = vk_device_memory_range(
+         &mem->vk, pMemoryMapInfo->offset, pMemoryMapInfo->size);
+      VkResult result = dr_bo_map_placed(dev, mem->bo, pMemoryMapInfo->offset,
+                                         size, placed->pPlacedAddress);
+      if (result != VK_SUCCESS)
+         return result;
+
+      mem->placed = placed->pPlacedAddress;
+      mem->placed_size = size;
+      *ppData = placed->pPlacedAddress;
+      return VK_SUCCESS;
+   }
 
    /* the BO stays mapped until it is freed */
    VkResult result = dr_bo_map(dev, mem->bo);
@@ -105,6 +142,22 @@ VKAPI_ATTR VkResult VKAPI_CALL
 dr_UnmapMemory2KHR(VkDevice _device,
                    const VkMemoryUnmapInfoKHR *pMemoryUnmapInfo)
 {
+   VK_FROM_HANDLE(dr_device, dev, _device);
+   VK_FROM_HANDLE(dr_device_memory, mem, pMemoryUnmapInfo->memory);
+
+   if (!mem->placed)
+      return VK_SUCCESS;
+
+   /* the range left to the application, reserved or not */
+   if (pMemoryUnmapInfo->flags & VK_MEMORY_UNMAP_RESERVE_BIT_EXT) {
+      void *map = mmap(mem->placed, mem->placed_size, PROT_NONE,
+                       MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (map == MAP_FAILED)
+         return vk_error(dev, VK_ERROR_MEMORY_MAP_FAILED);
+   } else {
+      munmap(mem->placed, mem->placed_size);
+   }
+   mem->placed = NULL;
    return VK_SUCCESS;
 }
 
