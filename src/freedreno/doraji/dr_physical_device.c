@@ -101,6 +101,20 @@ dr_get_device_extensions(const struct dr_physical_device *pdev,
       .KHR_zero_initialize_workgroup_memory = true,
       .EXT_shader_demote_to_helper_invocation = true,
       .EXT_shader_replicated_composites = true,
+
+      /* the state the draws emit again when it changes */
+      .KHR_line_rasterization = true,
+      .EXT_color_write_enable = true,
+      .EXT_depth_clamp_zero_one = true,
+      .EXT_depth_clip_control = true,
+      .EXT_depth_clip_enable = true,
+      .EXT_extended_dynamic_state = true,
+      .EXT_extended_dynamic_state2 = true,
+      .EXT_extended_dynamic_state3 = true,
+      .EXT_line_rasterization = true,
+      .EXT_primitive_topology_list_restart = true,
+      .EXT_provoking_vertex = true,
+      .EXT_vertex_input_dynamic_state = true,
       .KHR_device_group = true,
       .KHR_load_store_op_none = true,
       .KHR_map_memory2 = true,
@@ -247,7 +261,35 @@ dr_get_features(const struct dr_physical_device *pdev,
       .shaderFloatControls2 = true,
       .shaderExpectAssume = true,
 
+      .rectangularLines = true,
+      .bresenhamLines = true,
+
       .shaderReplicatedComposites = true,
+      .colorWriteEnable = true,
+      .depthClampZeroOne = true,
+      .depthClipControl = true,
+      .depthClipEnable = true,
+      .extendedDynamicState = true,
+      .extendedDynamicState2 = true,
+      .extendedDynamicState2LogicOp = true,
+      .extendedDynamicState3PolygonMode = true,
+      .extendedDynamicState3DepthClampEnable = true,
+      .extendedDynamicState3DepthClipEnable = true,
+      .extendedDynamicState3LogicOpEnable = true,
+      .extendedDynamicState3SampleMask = true,
+      .extendedDynamicState3RasterizationSamples = true,
+      .extendedDynamicState3AlphaToCoverageEnable = true,
+      .extendedDynamicState3AlphaToOneEnable = true,
+      .extendedDynamicState3DepthClipNegativeOneToOne = true,
+      .extendedDynamicState3LineRasterizationMode = true,
+      .extendedDynamicState3ProvokingVertexMode = true,
+      .extendedDynamicState3ColorBlendEnable = true,
+      .extendedDynamicState3ColorBlendEquation = true,
+      .extendedDynamicState3ColorWriteMask = true,
+      .primitiveTopologyListRestart = true,
+      .provokingVertexLast = true,
+      .vertexInputDynamicState = true,
+
       .multiDraw = true,
       .shaderModuleIdentifier = true,
       .texelBufferAlignment = true,
@@ -425,6 +467,15 @@ dr_get_properties(const struct dr_physical_device *pdev,
 
       /* VK_KHR_push_descriptor */
       .maxPushDescriptors = 32,
+
+      /* VK_KHR_line_rasterization */
+      .lineSubPixelPrecisionBits = 8,
+
+      /* VK_EXT_provoking_vertex */
+      .provokingVertexModePerPipeline = true,
+
+      /* VK_EXT_extended_dynamic_state3 */
+      .dynamicPrimitiveTopologyUnrestricted = true,
 
       /* VK_EXT_multi_draw */
       .maxMultiDrawCount = 2048,
