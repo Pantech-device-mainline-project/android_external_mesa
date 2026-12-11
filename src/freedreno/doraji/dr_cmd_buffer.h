@@ -234,6 +234,8 @@ void dr_lrz_clear(struct dr_cmd_buffer *cmd);
 void dr_lrz_flush(struct dr_cmd_buffer *cmd, bool fc);
 
 void dr_emit_msaa(struct dr_cs *cs, VkSampleCountFlagBits vk_samples);
+void dr_emit_msaa_lines(struct dr_cs *cs, VkSampleCountFlagBits vk_samples,
+                        bool bresenham);
 void dr_cmd_inherit_rendering(struct dr_cmd_buffer *cmd,
                               const VkCommandBufferBeginInfo *info);
 

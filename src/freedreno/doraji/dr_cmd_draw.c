@@ -167,8 +167,19 @@ dr_emit_zs(struct dr_cmd_buffer *cmd, bool gmem)
 void
 dr_emit_msaa(struct dr_cs *cs, VkSampleCountFlagBits vk_samples)
 {
+   dr_emit_msaa_lines(cs, vk_samples, false);
+}
+
+/* Bresenham lines cover the whole of a pixel, all its samples, as the
+ * samples were at its centre: of the rasterizer without MSAA (as Turnip
+ * does)
+ */
+void
+dr_emit_msaa_lines(struct dr_cs *cs, VkSampleCountFlagBits vk_samples,
+                   bool bresenham)
+{
    const enum a3xx_msaa_samples samples = util_logbase2(MAX2(vk_samples, 1));
-   const bool one = samples == MSAA_ONE;
+   const bool one = samples == MSAA_ONE || bresenham;
 
    dr_cs_pkt4(cs, REG_A5XX_TPL1_TP_RAS_MSAA_CNTL, 2);
    dr_cs_emit(cs, A5XX_TPL1_TP_RAS_MSAA_CNTL_SAMPLES(samples));
@@ -1025,6 +1036,14 @@ dr_emit_rasterizer(struct dr_cmd_buffer *cmd,
              A5XX_GRAS_SU_CNTL_LINE_MODE(
                 dyn->rs.line.mode == VK_LINE_RASTERIZATION_MODE_RECTANGULAR_KHR
                    ? RECTANGULAR : BRESENHAM));
+
+   const bool lines =
+      dr_topology_is_points_or_lines(dyn->ia.primitive_topology)
+         ? dyn->ia.primitive_topology > VK_PRIMITIVE_TOPOLOGY_POINT_LIST
+         : polymode == PC_DRAW_LINES;
+   dr_emit_msaa_lines(cs, cmd->state.render.samples,
+                      lines && dyn->rs.line.mode ==
+                                  VK_LINE_RASTERIZATION_MODE_BRESENHAM_KHR);
 
    dr_cs_pkt4(cs, REG_A5XX_GRAS_SU_POINT_MINMAX, 2);
    dr_cs_emit(cs, A5XX_GRAS_SU_POINT_MINMAX_MIN(1.0f) |
