@@ -29,6 +29,7 @@
 #include "dr_drm.h"
 #include "dr_entrypoints.h"
 #include "dr_instance.h"
+#include "dr_shader.h"
 
 /* The counter of CP_ALWAYS_ON_COUNTER: 19.2 MHz */
 #define DR_ALWAYS_ON_FREQUENCY 19200000
@@ -115,6 +116,8 @@ dr_get_device_extensions(const struct dr_physical_device *pdev,
       .EXT_primitive_topology_list_restart = true,
       .EXT_provoking_vertex = true,
       .EXT_vertex_input_dynamic_state = true,
+
+      .EXT_inline_uniform_block = true,
       .KHR_device_group = true,
       .KHR_load_store_op_none = true,
       .KHR_map_memory2 = true,
@@ -249,6 +252,7 @@ dr_get_features(const struct dr_physical_device *pdev,
       .dynamicRendering = true,
       .maintenance4 = true,
 
+      .inlineUniformBlock = true,
 
       .shaderDemoteToHelperInvocation = true,
       .shaderTerminateInvocation = true,
@@ -465,6 +469,14 @@ dr_get_properties(const struct dr_physical_device *pdev,
       /* the address space of msm is of 4 GiB */
       .maxBufferSize = 1ull << 32,
 
+      /* copied out of the sets as uniform buffers at the draws */
+      .maxInlineUniformBlockSize = DR_MAX_INLINE_UBO_SIZE,
+      .maxPerStageDescriptorInlineUniformBlocks = DR_MAX_INLINE_UBOS,
+      .maxDescriptorSetInlineUniformBlocks = DR_MAX_INLINE_UBOS,
+      .maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks =
+         DR_MAX_INLINE_UBOS,
+      .maxDescriptorSetUpdateAfterBindInlineUniformBlocks = DR_MAX_INLINE_UBOS,
+      .maxInlineUniformTotalSize = DR_MAX_INLINE_UBOS * DR_MAX_INLINE_UBO_SIZE,
       /* VK_KHR_push_descriptor */
       .maxPushDescriptors = 32,
 

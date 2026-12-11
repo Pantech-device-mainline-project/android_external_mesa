@@ -74,7 +74,10 @@ binding_plane_slot(struct lower_state *s, unsigned set, unsigned binding,
    struct dr_slot *slots = (struct dr_slot *)dr_slots(s->map, kind);
    unsigned first = s->map->count[kind];
 
-   if (first + bl->array_size > max_slots(kind) ||
+   /* an inline uniform block is one slot, of array_size bytes */
+   const unsigned count =
+      bl->type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK ? 1 : bl->array_size;
+   if (first + count > max_slots(kind) ||
        s->binding_count == ARRAY_SIZE(s->bindings)) {
       s->failed = true;
       return 0;
@@ -92,6 +95,17 @@ binding_plane_slot(struct lower_state *s, unsigned set, unsigned binding,
 
    const bool dynamic = vk_descriptor_type_is_dynamic(bl->type);
 
+   /* an inline uniform block: one buffer, of the bytes of the binding */
+   if (bl->type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) {
+      slots[first] = (struct dr_slot) {
+         .set = set,
+         .offset = offset,
+         .inline_size = bl->array_size,
+      };
+      s->map->count[kind]++;
+      goto added;
+   }
+
    for (unsigned i = 0; i < bl->array_size; i++) {
       slots[first + i] = (struct dr_slot) {
          .set = set,
@@ -102,6 +116,7 @@ binding_plane_slot(struct lower_state *s, unsigned set, unsigned binding,
    }
    s->map->count[kind] += bl->array_size;
 
+added:
    s->bindings[s->binding_count].set = set;
    s->bindings[s->binding_count].binding = binding;
    s->bindings[s->binding_count].kind = kind;
@@ -223,7 +238,8 @@ lower_resource_index(nir_builder *b, nir_intrinsic_instr *intr,
    const struct dr_descriptor_set_binding_layout *bl =
       binding_layout(s, set, binding);
    const bool ubo = bl->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
-                    bl->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+                    bl->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+                    bl->type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK;
 
    b->cursor = nir_before_instr(&intr->instr);
 

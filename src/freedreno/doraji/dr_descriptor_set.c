@@ -34,6 +34,9 @@ dr_descriptor_stride(VkDescriptorType type)
    case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
       return sizeof(struct dr_buffer_desc);
+   case VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK:
+      /* the bytes of the block: an element each */
+      return 1;
    default:
       return 0;
    }
@@ -128,7 +131,9 @@ dr_CreateDescriptorSetLayout(VkDevice _device,
          bl->planes = dr_binding_ycbcr_planes(b);
          bl->stride = dr_combined_plane_offset(bl->planes);
       }
-      offset = align(offset, 8);
+      /* the blocks are copied out as uniform buffers, of whole vec4s */
+      offset = align(offset, b->descriptorType ==
+                                VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK ? 16 : 8);
       bl->offset = offset;
       offset += bl->stride * bl->array_size;
 
@@ -535,6 +540,15 @@ void
 dr_descriptor_set_write(struct dr_descriptor_set *set,
                         const VkWriteDescriptorSet *write)
 {
+   if (write->descriptorType == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) {
+      const VkWriteDescriptorSetInlineUniformBlock *block =
+         vk_find_struct_const(write->pNext,
+                              WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK);
+      memcpy(dr_descriptor_ptr(set, write->dstBinding, write->dstArrayElement),
+             block->pData, block->dataSize);
+      return;
+   }
+
    for (uint32_t i = 0; i < write->descriptorCount; i++) {
       dr_write_descriptor(set, write->dstBinding, write->dstArrayElement + i,
                           write->descriptorType,
@@ -553,6 +567,12 @@ dr_descriptor_set_write_template(struct dr_descriptor_set *set,
 {
    for (uint32_t e = 0; e < templ->entry_count; e++) {
       const struct vk_descriptor_template_entry *entry = &templ->entries[e];
+
+      if (entry->type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) {
+         memcpy(dr_descriptor_ptr(set, entry->binding, entry->array_element),
+                (const char *)pData + entry->offset, entry->array_count);
+         continue;
+      }
 
       for (uint32_t i = 0; i < entry->array_count; i++) {
          const void *data =

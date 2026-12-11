@@ -233,15 +233,30 @@ dr_slot_desc(const struct dr_descriptor_state *ds, const struct dr_slot *slot)
    return set ? (const char *)set->map + slot->offset : NULL;
 }
 
-/* The address and the size of the buffer of a slot, 0 with none */
+/* The address and the size of the buffer of a slot, 0 with none: an inline
+ * uniform block copied out of the set, which is in the memory of the CPU
+ */
 static uint64_t
-dr_slot_buffer(const struct dr_descriptor_state *ds, const struct dr_slot *slot,
-               uint32_t *size)
+dr_slot_buffer(struct dr_cmd_buffer *cmd, const struct dr_descriptor_state *ds,
+               const struct dr_slot *slot, uint32_t *size)
 {
    const struct dr_buffer_desc *desc = dr_slot_desc(ds, slot);
 
    *size = 0;
-   if (!desc || !desc->va)
+   if (!desc)
+      return 0;
+
+   if (slot->inline_size) {
+      uint64_t va;
+      void *map = dr_cmd_alloc(cmd, align(slot->inline_size, 16), 16, &va);
+      if (!map)
+         return 0;
+      memcpy(map, desc, slot->inline_size);
+      *size = slot->inline_size;
+      return va;
+   }
+
+   if (!desc->va)
       return 0;
 
    uint64_t va = desc->va;
@@ -368,7 +383,7 @@ dr_emit_ubos(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
          va[i] = shader->bo->iova + v->info.constant_data_offset;
          size[i] = v->constant_data_size;
       } else if (i < shader->slots.count[DR_SLOT_UBO]) {
-         va[i] = dr_slot_buffer(ds, &shader->slots.ubo[i], &size[i]);
+         va[i] = dr_slot_buffer(cmd, ds, &shader->slots.ubo[i], &size[i]);
       }
    }
 
@@ -435,7 +450,8 @@ dr_emit_ubo_ranges(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
          in_buffer = size;
       } else if (block < shader->slots.count[DR_SLOT_UBO]) {
          uint32_t buffer_size;
-         va = dr_slot_buffer(ds, &shader->slots.ubo[block], &buffer_size);
+         va = dr_slot_buffer(cmd, ds, &shader->slots.ubo[block],
+                             &buffer_size);
          if (va && buffer_size > range->start)
             in_buffer = MIN2(align(buffer_size - range->start, 16), size);
       }
@@ -514,7 +530,7 @@ dr_emit_storage(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
       uint32_t size[DR_MAX_SSBOS];
 
       for (uint32_t i = 0; i < ssbos; i++) {
-         va[i] = dr_slot_buffer(ds, &map->ssbo[i], &size[i]);
+         va[i] = dr_slot_buffer(cmd, ds, &map->ssbo[i], &size[i]);
          /* in dwords, past which the loads and the stores are dropped */
          size[i] = DIV_ROUND_UP(size[i], 4);
       }

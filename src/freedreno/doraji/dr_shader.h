@@ -33,7 +33,10 @@ enum dr_slot_kind {
  */
 #define DR_MAX_TEX      32
 #define DR_MAX_SAMP     16
-#define DR_MAX_UBOS     12
+/* the uniform buffers of a stage, and its inline uniform blocks */
+#define DR_MAX_INLINE_UBOS 4
+#define DR_MAX_INLINE_UBO_SIZE 256
+#define DR_MAX_UBOS     (12 + DR_MAX_INLINE_UBOS)
 #define DR_MAX_SSBOS    8
 #define DR_MAX_IMAGES   8
 
@@ -53,6 +56,8 @@ struct dr_slot {
    bool dynamic;
    uint16_t dynamic_index;
    uint32_t offset;
+   /* of an inline uniform block: its bytes, in the set at offset */
+   uint32_t inline_size;
 };
 
 /* What the descriptor lowering numbered */
