@@ -62,6 +62,10 @@ struct dr_physical_device {
 VK_DEFINE_HANDLE_CASTS(dr_physical_device, vk.base, VkPhysicalDevice,
                        VK_OBJECT_TYPE_PHYSICAL_DEVICE)
 
+void dr_physical_device_get_global_priorities(
+   const struct dr_physical_device *pdev,
+   VkQueueFamilyGlobalPriorityPropertiesKHR *props);
+
 VkResult dr_physical_device_try_create(struct vk_instance *vk_instance,
                                        struct _drmDevice *drm_device,
                                        struct vk_physical_device **out);

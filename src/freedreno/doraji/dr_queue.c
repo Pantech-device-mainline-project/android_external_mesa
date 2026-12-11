@@ -137,12 +137,32 @@ VkResult
 dr_queue_init(struct dr_device *dev, struct dr_queue *queue,
               const VkDeviceQueueCreateInfo *create_info)
 {
+   const VkDeviceQueueGlobalPriorityCreateInfoKHR *prio_info =
+      vk_find_struct_const(create_info->pNext,
+                           DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR);
+   const VkQueueGlobalPriorityKHR global = prio_info
+      ? prio_info->globalPriority : VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR;
+
+   /* of those the queue family has, which the query tells */
+   VkQueueFamilyGlobalPriorityPropertiesKHR props;
+   dr_physical_device_get_global_priorities(dev->pdev, &props);
+   bool valid = false;
+   for (uint32_t i = 0; i < props.priorityCount; i++)
+      valid |= props.priorities[i] == global;
+   if (!valid && dev->vk.enabled_features.globalPriorityQuery)
+      return vk_error(dev, VK_ERROR_INITIALIZATION_FAILED);
+
    VkResult result = vk_queue_init(&queue->vk, &dev->vk, create_info, 0);
    if (result != VK_SUCCESS)
       return result;
 
-   /* the middle one of the priorities of the kernel */
-   uint32_t prio = dev->pdev->priority_count / 2;
+   /* to those of the kernel, 0 the highest, as turnip */
+   const uint32_t level =
+      global == VK_QUEUE_GLOBAL_PRIORITY_LOW_KHR ? 3 :
+      global == VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR ? 1 :
+      global == VK_QUEUE_GLOBAL_PRIORITY_REALTIME_KHR ? 0 : 2;
+   const uint32_t prio =
+      DIV_ROUND_UP((dev->pdev->priority_count - 1) * level, 3);
    if (dr_drm_submitqueue_new(dev->fd, prio, &queue->msm_queue_id)) {
       vk_queue_finish(&queue->vk);
       return vk_errorf(dev, VK_ERROR_INITIALIZATION_FAILED,

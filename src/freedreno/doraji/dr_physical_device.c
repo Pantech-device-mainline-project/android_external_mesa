@@ -118,6 +118,9 @@ dr_get_device_extensions(const struct dr_physical_device *pdev,
       .EXT_vertex_input_dynamic_state = true,
 
       .EXT_inline_uniform_block = true,
+      .KHR_global_priority = true,
+      .EXT_global_priority = true,
+      .EXT_global_priority_query = true,
       .EXT_border_color_swizzle = true,
       .EXT_custom_border_color = true,
       .EXT_non_seamless_cube_map = true,
@@ -258,6 +261,7 @@ dr_get_features(const struct dr_physical_device *pdev,
 
       .inlineUniformBlock = true,
 
+      .globalPriorityQuery = true,
 
       .borderColorSwizzle = true,
       .customBorderColors = true,
@@ -710,12 +714,34 @@ dr_physical_device_destroy(struct vk_physical_device *vk_pdev)
    vk_free(&pdev->vk.instance->alloc, pdev);
 }
 
+/* the global priorities of the submit queues of the kernel, as turnip */
+void
+dr_physical_device_get_global_priorities(
+   const struct dr_physical_device *pdev,
+   VkQueueFamilyGlobalPriorityPropertiesKHR *props)
+{
+   static const VkQueueGlobalPriorityKHR prios[4][4] = {
+      { VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR },
+      { VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR, VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR },
+      { VK_QUEUE_GLOBAL_PRIORITY_LOW_KHR, VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR,
+        VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR },
+      { VK_QUEUE_GLOBAL_PRIORITY_LOW_KHR, VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR,
+        VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR,
+        VK_QUEUE_GLOBAL_PRIORITY_REALTIME_KHR },
+   };
+   const uint32_t count = CLAMP(pdev->priority_count, 1, 3);
+
+   props->priorityCount = count;
+   memcpy(props->priorities, prios[count - 1], count * sizeof(prios[0][0]));
+}
+
 VKAPI_ATTR void VKAPI_CALL
 dr_GetPhysicalDeviceQueueFamilyProperties2(
    VkPhysicalDevice physicalDevice,
    uint32_t *pQueueFamilyPropertyCount,
    VkQueueFamilyProperties2 *pQueueFamilyProperties)
 {
+   VK_FROM_HANDLE(dr_physical_device, pdev, physicalDevice);
    VK_OUTARRAY_MAKE_TYPED(VkQueueFamilyProperties2, out,
                           pQueueFamilyProperties, pQueueFamilyPropertyCount);
 
@@ -727,6 +753,11 @@ dr_GetPhysicalDeviceQueueFamilyProperties2(
          .timestampValidBits = 48,
          .minImageTransferGranularity = { 1, 1, 1 },
       };
+
+      VkQueueFamilyGlobalPriorityPropertiesKHR *prio =
+         vk_find_struct(p->pNext, QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES_KHR);
+      if (prio)
+         dr_physical_device_get_global_priorities(pdev, prio);
    }
 }
 
