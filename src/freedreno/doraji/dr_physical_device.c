@@ -275,6 +275,7 @@ dr_get_features(const struct dr_physical_device *pdev,
       .inlineUniformBlock = true,
 
       .globalPriorityQuery = true,
+      .pipelineRobustness = true,
       .dynamicRenderingLocalRead = true,
       .pipelineExecutableInfo = true,
       .reportAddressBinding = true,
@@ -522,6 +523,19 @@ dr_get_properties(const struct dr_physical_device *pdev,
 
       /* VK_EXT_map_memory_placed: of mmap */
       .minPlacedMemoryMapAlignment = 4096,
+
+      /* VK_EXT_pipeline_robustness: what the hardware always does, the
+       * sizes of the descriptors bounding the accesses
+       */
+      .defaultRobustnessStorageBuffers =
+         VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS,
+      .defaultRobustnessUniformBuffers =
+         VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS,
+      .defaultRobustnessVertexInputs =
+         VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS,
+      .defaultRobustnessImages =
+         VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_ROBUST_IMAGE_ACCESS,
+
       /* VK_KHR_maintenance5 */
       .earlyFragmentMultisampleCoverageAfterSampleCounting = true,
       .earlyFragmentSampleMaskTestBeforeSampleCounting = true,

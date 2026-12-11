@@ -24,7 +24,7 @@
 #include "dr_entrypoints.h"
 
 /* The highest version of the API doraji implements, for the instance */
-#define DR_API_VERSION VK_MAKE_VERSION(1, 2, VK_HEADER_VERSION)
+#define DR_API_VERSION VK_MAKE_VERSION(1, 4, VK_HEADER_VERSION)
 
 /* The version of the API of a device, by its generation */
 static inline uint32_t
