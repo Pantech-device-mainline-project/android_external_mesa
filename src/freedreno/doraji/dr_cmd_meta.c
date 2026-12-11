@@ -41,7 +41,10 @@ static bool
 dr_meta_layered(struct dr_cmd_buffer *cmd)
 {
    const struct dr_render_state *r = &cmd->state.render;
-   return r->active && r->layer_count > 1 && !r->view_mask;
+   /* of a secondary, which knows not how many layers there are */
+   return r->active && !r->view_mask &&
+          (r->layer_count > 1 ||
+           cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY);
 }
 
 static void

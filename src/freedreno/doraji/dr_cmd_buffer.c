@@ -216,6 +216,7 @@ dr_CmdExecuteCommands(VkCommandBuffer commandBuffer,
    /* and what they read of the colour attachments */
    if (cmd->state.render.active)
       dr_feedback_begin(cmd);
+   dr_cmd_write_layer_bases(cmd);
 
    for (uint32_t i = 0; i < commandBufferCount; i++) {
       VK_FROM_HANDLE(dr_cmd_buffer, secondary, pCmdBuffers[i]);

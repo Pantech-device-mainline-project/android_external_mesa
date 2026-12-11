@@ -70,6 +70,10 @@ struct dr_global {
    uint32_t zero[4];
    /* the view a secondary within a render pass of multiview is executed for */
    uint32_t view[4];
+   /* the bases of the color targets and of the depth for each layer of the
+    * layered rendering secondaries are executed in, see dr_cmd_set_layer()
+    */
+   uint64_t layer_base[DR_LAYER_BASES][DR_LAYER_BASE_RTS + 1];
 };
 
 #define dr_global_iova(dev, member) \

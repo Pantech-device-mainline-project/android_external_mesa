@@ -1647,15 +1647,85 @@ void
 dr_cmd_set_layer(struct dr_cmd_buffer *cmd, uint32_t layer)
 {
    struct dr_render_state *r = &cmd->state.render;
+   struct dr_cs *cs = &cmd->cs;
 
    if (r->view_mask || r->view == layer)
       return;
 
-   dr_emit_flushes(&cmd->cs, cmd->cs.dev,
+   /* a secondary knows not the targets: the primary wrote their bases for
+    * each layer, see dr_cmd_write_layer_bases()
+    */
+   if (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY) {
+      if (layer >= DR_LAYER_BASES)
+         return;
+      dr_emit_flushes(cs, cs->dev, DR_FLUSH_CCU_COLOR | DR_FLUSH_CCU_DEPTH |
+                                   DR_WAIT_FOR_IDLE);
+      r->view = layer;
+      const uint64_t bases = dr_global_iova(cs->dev, layer_base) +
+                             layer * sizeof(((struct dr_global *)0)->layer_base[0]);
+      for (uint32_t i = 0; i <= DR_LAYER_BASE_RTS; i++) {
+         dr_cs_pkt7(cs, CP_MEM_TO_REG, 3);
+         dr_cs_emit(cs, CP_MEM_TO_REG_0_REG(i < DR_LAYER_BASE_RTS
+                                               ? REG_A5XX_RB_MRT_BASE(i)
+                                               : REG_A5XX_RB_DEPTH_BUFFER_BASE) |
+                        CP_MEM_TO_REG_0_CNT(2));
+         dr_cs_emit_qw(cs, bases + i * sizeof(uint64_t));
+      }
+      return;
+   }
+
+   dr_emit_flushes(cs, cs->dev,
                    DR_FLUSH_CCU_COLOR | DR_FLUSH_CCU_DEPTH | DR_WAIT_FOR_IDLE);
    r->view = layer;
    dr_emit_mrt(cmd, false);
    dr_emit_zs(cmd, false);
+}
+
+/* The bases of the targets for each layer of the layered rendering, for the
+ * secondaries executed in it to move the targets to the layers they clear
+ */
+void
+dr_cmd_write_layer_bases(struct dr_cmd_buffer *cmd)
+{
+   const struct dr_render_state *r = &cmd->state.render;
+   struct dr_cs *cs = &cmd->cs;
+
+   if (!r->active || r->view_mask || r->layer_count <= 1)
+      return;
+
+   STATIC_ASSERT(DR_LAYER_BASE_RTS == DR_MAX_RTS);
+   const uint32_t layers = MIN2(r->layer_count, DR_LAYER_BASES);
+   const uint32_t row_dw = (DR_LAYER_BASE_RTS + 1) * 2;
+   for (uint32_t l = 0; l < layers; l++) {
+      dr_cs_pkt7(cs, CP_MEM_WRITE, 2 + row_dw);
+      dr_cs_emit_qw(cs, dr_global_iova(cs->dev, layer_base) +
+                           l * row_dw * sizeof(uint32_t));
+      for (uint32_t i = 0; i < DR_MAX_RTS; i++) {
+         const struct dr_image_view *view =
+            i < r->color_count ? r->color[i] : NULL;
+         uint64_t iova = 0;
+         if (view && (cmd->state.fb.mask & (1u << i))) {
+            iova = cmd->state.fb.iova[i] +
+                   (uint64_t)l * cmd->state.fb.pitch[i] * view->vk.extent.height;
+         } else if (view) {
+            const struct dr_image *image =
+               container_of(view->vk.image, struct dr_image, vk);
+            iova = dr_image_iova(image, view->vk.base_mip_level,
+                                 view->vk.base_array_layer + l);
+         }
+         dr_cs_emit_qw(cs, iova);
+      }
+      const struct dr_image_view *zs = r->depth ? r->depth : r->stencil;
+      uint64_t iova = 0;
+      if (zs) {
+         const struct dr_image *image =
+            container_of(zs->vk.image, struct dr_image, vk);
+         iova = dr_image_iova(image, zs->vk.base_mip_level,
+                              zs->vk.base_array_layer + l);
+      }
+      dr_cs_emit_qw(cs, iova);
+   }
+   dr_cs_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
 }
 
 static void

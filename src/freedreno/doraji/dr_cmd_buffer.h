@@ -193,6 +193,7 @@ struct dr_cmd_buffer {
 
 void dr_cmd_set_view(struct dr_cmd_buffer *cmd, uint32_t view);
 void dr_cmd_set_layer(struct dr_cmd_buffer *cmd, uint32_t layer);
+void dr_cmd_write_layer_bases(struct dr_cmd_buffer *cmd);
 
 struct dr_image;
 bool dr_clear_depth_stencil_fill(struct dr_cmd_buffer *cmd,

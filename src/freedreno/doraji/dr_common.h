@@ -24,6 +24,10 @@
 #include "dr_entrypoints.h"
 
 /* The highest version of the API doraji implements, for the instance */
+/* the layers of the layered renderings secondaries clear layers of */
+#define DR_LAYER_BASES 256
+#define DR_LAYER_BASE_RTS 8
+
 #define DR_API_VERSION VK_MAKE_VERSION(1, 4, VK_HEADER_VERSION)
 
 /* The version of the API of a device, by its generation */
