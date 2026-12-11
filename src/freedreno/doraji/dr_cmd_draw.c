@@ -1020,7 +1020,10 @@ dr_emit_rasterizer(struct dr_cmd_buffer *cmd,
                   A5XX_GRAS_SU_CNTL_CULL_BACK) |
              COND(dyn->rs.front_face == VK_FRONT_FACE_CLOCKWISE,
                   A5XX_GRAS_SU_CNTL_FRONT_CW) |
-             COND(dyn->rs.depth_bias.enable, A5XX_GRAS_SU_CNTL_POLY_OFFSET));
+             COND(dyn->rs.depth_bias.enable, A5XX_GRAS_SU_CNTL_POLY_OFFSET) |
+             A5XX_GRAS_SU_CNTL_LINE_MODE(
+                dyn->rs.line.mode == VK_LINE_RASTERIZATION_MODE_RECTANGULAR_KHR
+                   ? RECTANGULAR : BRESENHAM));
 
    dr_cs_pkt4(cs, REG_A5XX_GRAS_SU_POINT_MINMAX, 2);
    dr_cs_emit(cs, A5XX_GRAS_SU_POINT_MINMAX_MIN(1.0f) |
@@ -1223,8 +1226,13 @@ dr_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *fs)
          &dyn->cb.attachments[i];
       uint32_t control = 0, blend_control = 0;
 
+      /* the output of the FS the attachment takes, see
+       * vkCmdSetRenderingAttachmentLocations()
+       */
+      const uint8_t loc = dyn->cal.color_map[i];
       if (i < r->color_count && r->color_format[i] != VK_FORMAT_UNDEFINED &&
-          VALIDREG(ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + i))) {
+          loc != MESA_VK_ATTACHMENT_UNUSED &&
+          VALIDREG(ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + loc))) {
          const enum pipe_format format =
             vk_format_to_pipe_format(r->color_format[i]);
          const bool logic_op = dyn->cb.logic_op_enable &&
@@ -1551,6 +1559,23 @@ dr_draw_state(struct dr_cmd_buffer *cmd, bool indexed)
     */
    dr_cs_reg(cs, REG_A5XX_HLSQ_UPDATE_CNTL, 0x020fffff);
    const uint32_t max_loc = dr_emit_program_baked(cmd, s);
+
+   /* the outputs of the FS to the attachments at the locations
+    * vkCmdSetRenderingAttachmentLocations() put them: after the program,
+    * which has them in order
+    */
+   if (!vk_color_attachment_location_state_is_identity(&dyn->cal)) {
+      dr_cs_pkt4(cs, REG_A5XX_SP_FS_OUTPUT_REG(0), DR_MAX_RTS);
+      for (uint32_t i = 0; i < DR_MAX_RTS; i++) {
+         const uint8_t loc = dyn->cal.color_map[i];
+         const uint32_t out = loc == MESA_VK_ATTACHMENT_UNUSED
+            ? regid(63, 0)
+            : ir3_find_output_regid(s[DR_FS].v, FRAG_RESULT_DATA0 + loc);
+         dr_cs_emit(cs, A5XX_SP_FS_OUTPUT_REG_REGID(out) |
+                        COND(out & HALF_REG_ID,
+                             A5XX_SP_FS_OUTPUT_REG_HALF_PRECISION));
+      }
+   }
 
    dr_emit_viewport_scissor(cmd);
    dr_emit_rasterizer(cmd, s[DR_VS].v, max_loc, indexed);

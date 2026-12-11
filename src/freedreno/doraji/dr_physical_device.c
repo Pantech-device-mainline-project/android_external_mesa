@@ -119,8 +119,16 @@ dr_get_device_extensions(const struct dr_physical_device *pdev,
 
       .EXT_inline_uniform_block = true,
       .KHR_global_priority = true,
+      .KHR_dynamic_rendering_local_read = true,
+      .KHR_pipeline_executable_properties = true,
+      .KHR_maintenance5 = true,
+      .KHR_maintenance6 = true,
       .EXT_global_priority = true,
       .EXT_global_priority_query = true,
+      .KHR_index_type_uint8 = true,
+      .EXT_index_type_uint8 = true,
+      .KHR_vertex_attribute_divisor = true,
+      .EXT_vertex_attribute_divisor = true,
       .EXT_border_color_swizzle = true,
       .EXT_custom_border_color = true,
       .EXT_non_seamless_cube_map = true,
@@ -262,6 +270,13 @@ dr_get_features(const struct dr_physical_device *pdev,
       .inlineUniformBlock = true,
 
       .globalPriorityQuery = true,
+      .dynamicRenderingLocalRead = true,
+      .pipelineExecutableInfo = true,
+      .maintenance5 = true,
+      .maintenance6 = true,
+      .pushDescriptor = true,
+      .indexTypeUint8 = true,
+      .vertexAttributeInstanceRateDivisor = true,
 
       .borderColorSwizzle = true,
       .customBorderColors = true,
@@ -491,6 +506,27 @@ dr_get_properties(const struct dr_physical_device *pdev,
          DR_MAX_INLINE_UBOS,
       .maxDescriptorSetUpdateAfterBindInlineUniformBlocks = DR_MAX_INLINE_UBOS,
       .maxInlineUniformTotalSize = DR_MAX_INLINE_UBOS * DR_MAX_INLINE_UBO_SIZE,
+
+      /* VK_KHR_dynamic_rendering_local_read */
+      .dynamicRenderingLocalReadDepthStencilAttachments = true,
+      .dynamicRenderingLocalReadMultisampledAttachments = true,
+
+      /* VK_KHR_maintenance5 */
+      .earlyFragmentMultisampleCoverageAfterSampleCounting = true,
+      .earlyFragmentSampleMaskTestBeforeSampleCounting = true,
+      .depthStencilSwizzleOneSupport = true,
+      .polygonModePointSize = true,
+      .nonStrictWideLinesUseParallelogram = false,
+      .nonStrictSinglePixelWideLinesUseParallelogram = false,
+
+      /* VK_KHR_maintenance6: the planes of Y'CbCr in one descriptor */
+      .blockTexelViewCompatibleMultipleLayers = true,
+      .maxCombinedImageSamplerDescriptorCount = 3,
+      .fragmentShadingRateClampCombinerInputs = false,
+
+      /* VK_KHR_vertex_attribute_divisor: of VFD_FETCH_INSTR_STEP_RATE */
+      .maxVertexAttribDivisor = UINT32_MAX,
+      .supportsNonZeroFirstInstance = true,
 
       /* VK_EXT_custom_border_color: each sampler has its own */
       .maxCustomBorderColorSamplers = 4096,

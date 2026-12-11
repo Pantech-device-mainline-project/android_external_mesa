@@ -456,6 +456,23 @@ dr_GetImageSubresourceLayout2(VkDevice _device, VkImage _image,
    }
 }
 
+VKAPI_ATTR void VKAPI_CALL
+dr_GetDeviceImageSubresourceLayout(VkDevice _device,
+                                   const VkDeviceImageSubresourceInfo *pInfo,
+                                   VkSubresourceLayout2 *pLayout)
+{
+   VK_FROM_HANDLE(dr_device, dev, _device);
+   struct dr_image image = { 0 };
+
+   vk_image_init(&dev->vk, &image.vk, pInfo->pCreateInfo);
+   image.modifier = DRM_FORMAT_MOD_INVALID;
+   image.row_pitch = 0;
+   dr_image_layout(dev->pdev, &image);
+   dr_GetImageSubresourceLayout2(_device, dr_image_to_handle(&image),
+                                 pInfo->pSubresource, pLayout);
+   vk_image_finish(&image.vk);
+}
+
 /* the format a view reads the aspects it has as */
 static enum pipe_format
 dr_view_format(VkFormat vk_format, VkImageAspectFlags aspects)
