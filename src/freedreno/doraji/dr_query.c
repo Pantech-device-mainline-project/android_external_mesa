@@ -299,7 +299,11 @@ dr_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
    const uint32_t elem = is64 ? 8 : 4;
    const uint32_t copy_flags = is64 ? CP_MEM_TO_MEM_0_DOUBLE : 0;
 
-   /* what wrote the slots is in memory */
+   /* what wrote the slots is in memory: the queries were ended before on
+    * the one queue, so they are done after the wait for idle, without the
+    * availability polled (which hangs after renderings resumed in other
+    * command buffers)
+    */
    dr_cs_wfi(cs);
    dr_cs_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
 
@@ -308,16 +312,6 @@ dr_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
       const uint64_t dst = buffer->iova + dstOffset + i * stride;
       const uint64_t available = dr_query_field(pool, query, available);
       const uint64_t result = dr_query_field(pool, query, result);
-
-      if (flags & VK_QUERY_RESULT_WAIT_BIT) {
-         dr_cs_pkt7(cs, CP_WAIT_REG_MEM, 6);
-         dr_cs_emit(cs, CP_WAIT_REG_MEM_0_FUNCTION(WRITE_EQ) |
-                        CP_WAIT_REG_MEM_0_POLL(POLL_MEMORY));
-         dr_cs_emit_qw(cs, available);
-         dr_cs_emit(cs, CP_WAIT_REG_MEM_3_REF(1));
-         dr_cs_emit(cs, CP_WAIT_REG_MEM_4_MASK(~0u));
-         dr_cs_emit(cs, CP_WAIT_REG_MEM_5_DELAY_LOOP_CYCLES(16));
-      }
 
       if (flags & (VK_QUERY_RESULT_WAIT_BIT | VK_QUERY_RESULT_PARTIAL_BIT)) {
          dr_cs_pkt7(cs, CP_MEM_TO_MEM, 5);
