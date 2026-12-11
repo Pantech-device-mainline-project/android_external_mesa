@@ -407,7 +407,7 @@ vk_meta_clear_rendering(struct vk_meta_device *meta,
 
       clear_att[clear_count].aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
       clear_att[clear_count].clearValue.depthStencil.stencil =
-         s_att_info->clearValue.depthStencil.depth;
+         s_att_info->clearValue.depthStencil.stencil;
    }
    if (clear_att[clear_count].aspectMask != 0)
       clear_count++;
