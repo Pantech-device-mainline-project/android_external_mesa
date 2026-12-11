@@ -118,6 +118,10 @@ dr_get_device_extensions(const struct dr_physical_device *pdev,
       .EXT_vertex_input_dynamic_state = true,
 
       .EXT_inline_uniform_block = true,
+      .EXT_border_color_swizzle = true,
+      .EXT_custom_border_color = true,
+      .EXT_non_seamless_cube_map = true,
+
       .KHR_device_group = true,
       .KHR_load_store_op_none = true,
       .KHR_map_memory2 = true,
@@ -253,6 +257,12 @@ dr_get_features(const struct dr_physical_device *pdev,
       .maintenance4 = true,
 
       .inlineUniformBlock = true,
+
+
+      .borderColorSwizzle = true,
+      .customBorderColors = true,
+      .customBorderColorWithoutFormat = true,
+      .nonSeamlessCubeMap = true,
 
       .shaderDemoteToHelperInvocation = true,
       .shaderTerminateInvocation = true,
@@ -477,6 +487,10 @@ dr_get_properties(const struct dr_physical_device *pdev,
          DR_MAX_INLINE_UBOS,
       .maxDescriptorSetUpdateAfterBindInlineUniformBlocks = DR_MAX_INLINE_UBOS,
       .maxInlineUniformTotalSize = DR_MAX_INLINE_UBOS * DR_MAX_INLINE_UBO_SIZE,
+
+      /* VK_EXT_custom_border_color: each sampler has its own */
+      .maxCustomBorderColorSamplers = 4096,
+
       /* VK_KHR_push_descriptor */
       .maxPushDescriptors = 32,
 

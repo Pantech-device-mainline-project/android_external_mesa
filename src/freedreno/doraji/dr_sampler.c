@@ -10,6 +10,8 @@
 
 #include "util/half_float.h"
 #include "util/u_math.h"
+#include "util/format/u_format.h"
+#include "vk_format.h"
 
 #include "dr_cs.h"
 #include "dr_device.h"
@@ -121,11 +123,58 @@ dr_sampler_desc_init(struct dr_sampler_desc *desc,
    if (state->compare_enable)
       desc->samp[1] |= A5XX_TEX_SAMP_1_COMPARE_FUNC(state->compare_op);
 
+   if (state->flags & VK_SAMPLER_CREATE_NON_SEAMLESS_CUBE_MAP_BIT_EXT)
+      desc->samp[1] |= A5XX_TEX_SAMP_1_CUBEMAPSEAMLESSFILTOFF;
+
    const bool is_int = state->border_color == VK_BORDER_COLOR_INT_TRANSPARENT_BLACK ||
                        state->border_color == VK_BORDER_COLOR_INT_OPAQUE_BLACK ||
                        state->border_color == VK_BORDER_COLOR_INT_OPAQUE_WHITE ||
                        state->border_color == VK_BORDER_COLOR_INT_CUSTOM_EXT;
-   dr_bcolor_init(&desc->bcolor, &state->border_color_value, is_int);
+
+   /* the texture unit swizzles the border colour as the texels, by the
+    * swizzle of the view: of the one the sampler is said to be used with,
+    * swizzled back
+    */
+   VkClearColorValue value = state->border_color_value;
+   const VkComponentSwizzle swz[4] = {
+      state->border_color_component_mapping.r,
+      state->border_color_component_mapping.g,
+      state->border_color_component_mapping.b,
+      state->border_color_component_mapping.a,
+   };
+   for (unsigned c = 0; c < 4; c++) {
+      const VkComponentSwizzle from =
+         swz[c] == VK_COMPONENT_SWIZZLE_IDENTITY ? VK_COMPONENT_SWIZZLE_R + c
+                                                 : swz[c];
+      if (from >= VK_COMPONENT_SWIZZLE_R && from <= VK_COMPONENT_SWIZZLE_A &&
+          from != VK_COMPONENT_SWIZZLE_R + c)
+         value.uint32[from - VK_COMPONENT_SWIZZLE_R] =
+            state->border_color_value.uint32[c];
+   }
+
+   /* the texture unit takes it in the channels of the texture, before the
+    * swizzle of the format (see dr_image_view_descriptor()): put in there
+    * when the format is known
+    */
+   if (vk_border_color_is_custom(state->border_color) &&
+       state->format != VK_FORMAT_UNDEFINED) {
+      const enum pipe_format format = vk_format_to_pipe_format(state->format);
+      const struct util_format_description *fdesc =
+         util_format_description(format);
+      const bool rev = !util_format_is_depth_or_stencil(format) &&
+                       fdesc->block.bits == 16 && fdesc->nr_channels == 4 &&
+                       fdesc->swizzle[3] == PIPE_SWIZZLE_X;
+      if (!util_format_is_depth_or_stencil(format)) {
+         VkClearColorValue ordered = { 0 };
+         for (unsigned j = 0; j < 4; j++) {
+            const unsigned c = fdesc->swizzle[j];
+            if (c <= PIPE_SWIZZLE_W)
+               ordered.uint32[rev ? 3 - c : c] = value.uint32[j];
+         }
+         value = ordered;
+      }
+   }
+   dr_bcolor_init(&desc->bcolor, &value, is_int);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
