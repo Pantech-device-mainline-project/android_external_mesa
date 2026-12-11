@@ -92,6 +92,15 @@ dr_get_device_extensions(const struct dr_physical_device *pdev,
       .EXT_texel_buffer_alignment = true,
       .EXT_tooling_info = true,
 
+      /* of NIR and ir3 */
+      .KHR_shader_expect_assume = true,
+      .KHR_shader_float_controls2 = true,
+      .KHR_shader_integer_dot_product = true,
+      .KHR_shader_subgroup_rotate = true,
+      .KHR_shader_terminate_invocation = true,
+      .KHR_zero_initialize_workgroup_memory = true,
+      .EXT_shader_demote_to_helper_invocation = true,
+      .EXT_shader_replicated_composites = true,
       .KHR_device_group = true,
       .KHR_load_store_op_none = true,
       .KHR_map_memory2 = true,
@@ -226,6 +235,19 @@ dr_get_features(const struct dr_physical_device *pdev,
       .dynamicRendering = true,
       .maintenance4 = true,
 
+
+      .shaderDemoteToHelperInvocation = true,
+      .shaderTerminateInvocation = true,
+      .shaderZeroInitializeWorkgroupMemory = true,
+      .shaderIntegerDotProduct = true,
+
+      /* Vulkan 1.4 */
+      .shaderSubgroupRotate = true,
+      .shaderSubgroupRotateClustered = true,
+      .shaderFloatControls2 = true,
+      .shaderExpectAssume = true,
+
+      .shaderReplicatedComposites = true,
       .multiDraw = true,
       .shaderModuleIdentifier = true,
       .texelBufferAlignment = true,
