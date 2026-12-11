@@ -42,6 +42,10 @@ struct dr_image_view;
 /* What vkCmdBeginRendering() draws to, all of it in system memory */
 struct dr_render_state {
    bool active;
+   /* the rendering of the primary a secondary is executed in, not one it
+    * began itself
+    */
+   bool inherited;
    VkRect2D area;
    uint32_t layer_count;
    VkSampleCountFlagBits samples;

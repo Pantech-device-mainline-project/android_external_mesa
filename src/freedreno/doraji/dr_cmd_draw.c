@@ -372,6 +372,7 @@ dr_cmd_inherit_rendering(struct dr_cmd_buffer *cmd,
 
    memset(r, 0, sizeof(*r));
    r->active = true;
+   r->inherited = true;
    r->layer_count = 1;
    r->view_mask = inh->viewMask;
    r->samples = MAX2(inh->rasterizationSamples, VK_SAMPLE_COUNT_1_BIT);
@@ -1225,11 +1226,11 @@ dr_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *fs)
       const struct vk_color_blend_attachment_state *att =
          &dyn->cb.attachments[i];
       uint32_t control = 0, blend_control = 0;
-
       /* the output of the FS the attachment takes, see
        * vkCmdSetRenderingAttachmentLocations()
        */
       const uint8_t loc = dyn->cal.color_map[i];
+
       if (i < r->color_count && r->color_format[i] != VK_FORMAT_UNDEFINED &&
           loc != MESA_VK_ATTACHMENT_UNUSED &&
           VALIDREG(ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + loc))) {
@@ -1344,8 +1345,7 @@ dr_vs_params_vec4(const struct ir3_shader_variant *vs, uint32_t *offset)
 static bool
 dr_view_of_primary(const struct dr_cmd_buffer *cmd)
 {
-   return cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
-          cmd->state.render.view_mask;
+   return cmd->state.render.inherited && cmd->state.render.view_mask;
 }
 
 /* Loads the driver params of params_iova, which the CP wrote to, with the
@@ -1655,7 +1655,7 @@ dr_cmd_set_layer(struct dr_cmd_buffer *cmd, uint32_t layer)
    /* a secondary knows not the targets: the primary wrote their bases for
     * each layer, see dr_cmd_write_layer_bases()
     */
-   if (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY) {
+   if (r->inherited) {
       if (layer >= DR_LAYER_BASES)
          return;
       dr_emit_flushes(cs, cs->dev, DR_FLUSH_CCU_COLOR | DR_FLUSH_CCU_DEPTH |
