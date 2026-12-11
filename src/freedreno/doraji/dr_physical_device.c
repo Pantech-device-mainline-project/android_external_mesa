@@ -6,6 +6,8 @@
 #include "dr_physical_device.h"
 
 #include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <xf86drm.h>
@@ -14,6 +16,9 @@
 #include "git_sha1.h"
 #include "ir3/ir3_compiler.h"
 #include "util/os_misc.h"
+#include "util/u_atomic.h"
+
+#include "vk_shader_module.h"
 
 #include "vk_drm_syncobj.h"
 #include "util/detect_os.h"
@@ -71,6 +76,34 @@ dr_get_device_extensions(const struct dr_physical_device *pdev,
       .EXT_separate_stencil_usage = true,
 
       .KHR_push_descriptor = true,
+
+      /* promoted to 1.3, and of the runtime */
+      .KHR_copy_commands2 = true,
+      .KHR_dynamic_rendering = true,
+      .KHR_format_feature_flags2 = true,
+      .KHR_maintenance4 = true,
+      .KHR_shader_non_semantic_info = true,
+      .KHR_synchronization2 = true,
+      .EXT_image_robustness = true,
+      .EXT_pipeline_creation_cache_control = true,
+      .EXT_pipeline_creation_feedback = true,
+      .EXT_private_data = true,
+      .EXT_subgroup_size_control = true,
+      .EXT_texel_buffer_alignment = true,
+      .EXT_tooling_info = true,
+
+      .KHR_device_group = true,
+      .KHR_load_store_op_none = true,
+      .KHR_map_memory2 = true,
+      .KHR_shader_relaxed_extended_instruction = true,
+      .EXT_memory_budget = true,
+      .EXT_multi_draw = true,
+      .EXT_physical_device_drm = true,
+      .EXT_shader_module_identifier = true,
+      .AMD_buffer_marker = true,
+      .GOOGLE_decorate_string = true,
+      .GOOGLE_hlsl_functionality1 = true,
+      .QCOM_render_pass_store_ops = true,
 
       /* shared as dma-bufs and sync files: for the window systems */
       .KHR_external_memory = true,
@@ -182,6 +215,20 @@ dr_get_features(const struct dr_physical_device *pdev,
       .imagelessFramebuffer = true,
       .timelineSemaphore = true,
       .subgroupBroadcastDynamicId = true,
+
+      /* Vulkan 1.3 */
+      .robustImageAccess = true,
+      .pipelineCreationCacheControl = true,
+      .privateData = true,
+      .subgroupSizeControl = true,
+      .computeFullSubgroups = true,
+      .synchronization2 = true,
+      .dynamicRendering = true,
+      .maintenance4 = true,
+
+      .multiDraw = true,
+      .shaderModuleIdentifier = true,
+      .texelBufferAlignment = true,
    };
 }
 
@@ -341,8 +388,32 @@ dr_get_properties(const struct dr_physical_device *pdev,
       .maxTimelineSemaphoreValueDifference = UINT64_MAX,
       .framebufferIntegerColorSampleCounts = VK_SAMPLE_COUNT_1_BIT,
 
+      /* Vulkan 1.3 */
+      .minSubgroupSize = 1,
+      .maxSubgroupSize = 1,
+      .maxComputeWorkgroupSubgroups = 512,
+      .requiredSubgroupSizeStages = 0,
+      /* the texture units take the base of a buffer 64 aligned */
+      .storageTexelBufferOffsetAlignmentBytes = 64,
+      .storageTexelBufferOffsetSingleTexelAlignment = false,
+      .uniformTexelBufferOffsetAlignmentBytes = 64,
+      .uniformTexelBufferOffsetSingleTexelAlignment = false,
+      /* the address space of msm is of 4 GiB */
+      .maxBufferSize = 1ull << 32,
+
       /* VK_KHR_push_descriptor */
       .maxPushDescriptors = 32,
+
+      /* VK_EXT_multi_draw */
+      .maxMultiDrawCount = 2048,
+
+      /* VK_EXT_physical_device_drm */
+      .drmHasPrimary = pdev->has_primary,
+      .drmPrimaryMajor = major(pdev->primary_devid),
+      .drmPrimaryMinor = minor(pdev->primary_devid),
+      .drmHasRender = true,
+      .drmRenderMajor = major(pdev->render_devid),
+      .drmRenderMinor = minor(pdev->render_devid),
 
       /* VK_KHR_driver_properties */
       .driverID = VK_DRIVER_ID_MESA_DORAJI,
@@ -360,6 +431,9 @@ dr_get_properties(const struct dr_physical_device *pdev,
    memcpy(props->pipelineCacheUUID, props->deviceUUID, VK_UUID_SIZE);
    for (unsigned i = 0; i < VK_UUID_SIZE; i++)
       props->pipelineCacheUUID[i] ^= props->driverUUID[i];
+
+   memcpy(props->shaderModuleIdentifierAlgorithmUUID,
+          vk_shaderModuleIdentifierAlgorithmUUID, VK_UUID_SIZE);
 }
 
 static VkResult
@@ -466,6 +540,15 @@ dr_physical_device_try_create(struct vk_instance *vk_instance,
 
    pdev->fd = fd;
    snprintf(pdev->path, sizeof(pdev->path), "%s", path);
+
+   struct stat st;
+   if (!stat(path, &st))
+      pdev->render_devid = st.st_rdev;
+   if ((drm_device->available_nodes & (1 << DRM_NODE_PRIMARY)) &&
+       !stat(drm_device->nodes[DRM_NODE_PRIMARY], &st)) {
+      pdev->has_primary = true;
+      pdev->primary_devid = st.st_rdev;
+   }
    /* for the errors before vk_physical_device_init() */
    pdev->vk.instance = &instance->vk;
 
@@ -572,4 +655,17 @@ dr_GetPhysicalDeviceMemoryProperties2(
          .heapIndex = 0,
       },
    };
+
+   VkPhysicalDeviceMemoryBudgetPropertiesEXT *budget =
+      vk_find_struct(pMemoryProperties->pNext,
+                     PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT);
+   if (budget) {
+      const uint64_t used = p_atomic_read(&pdev->heap_used);
+      /* at most 90% of what the system has free, as turnip */
+      budget->heapBudget[0] = vk_physical_device_heap_budget_from_system(
+         &pdev->vk, 0.9f, pdev->heap_size, used);
+      budget->heapUsage[0] = used;
+      for (unsigned i = 1; i < VK_MAX_MEMORY_HEAPS; i++)
+         budget->heapBudget[i] = budget->heapUsage[i] = 0;
+   }
 }

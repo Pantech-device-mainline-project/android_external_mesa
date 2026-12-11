@@ -14,6 +14,8 @@ struct dr_device_memory {
    struct vk_device_memory vk;
 
    struct dr_bo *bo;
+   /* what it takes of the heap: none when imported */
+   uint64_t heap_size;
 };
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(dr_device_memory, vk.base, VkDeviceMemory,

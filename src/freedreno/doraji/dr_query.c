@@ -492,3 +492,21 @@ dr_CmdWaitEvents2(VkCommandBuffer commandBuffer, uint32_t eventCount,
    /* and what is after them sees what was before the set */
    dr_emit_flushes(cs, cmd->cs.dev, DR_FLUSH_ALL);
 }
+
+VKAPI_ATTR void VKAPI_CALL
+dr_CmdWriteBufferMarker2AMD(VkCommandBuffer commandBuffer,
+                            VkPipelineStageFlags2 stage, VkBuffer dstBuffer,
+                            VkDeviceSize dstOffset, uint32_t marker)
+{
+   VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(dr_buffer, buffer, dstBuffer);
+   struct dr_cs *cs = &cmd->cs;
+
+   /* after what was before it of the stage: all, but at the top */
+   if (stage & ~(VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT |
+                 VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT))
+      dr_cs_wfi(cs);
+   dr_cs_pkt7(cs, CP_MEM_WRITE, 3);
+   dr_cs_emit_qw(cs, buffer->iova + dstOffset);
+   dr_cs_emit(cs, marker);
+}

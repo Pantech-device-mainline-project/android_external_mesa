@@ -5,6 +5,8 @@
 
 #include "dr_memory.h"
 
+#include "util/u_atomic.h"
+
 #include <unistd.h>
 
 #include "dr_bo.h"
@@ -53,6 +55,10 @@ dr_AllocateMemory(VkDevice _device,
    } else {
       result = dr_bo_create(dev, pAllocateInfo->allocationSize,
                             "vkAllocateMemory()", &mem->bo);
+      if (result == VK_SUCCESS) {
+         mem->heap_size = mem->bo->size;
+         p_atomic_add(&dev->pdev->heap_used, mem->heap_size);
+      }
    }
 
    if (result != VK_SUCCESS) {
@@ -74,6 +80,7 @@ dr_FreeMemory(VkDevice _device, VkDeviceMemory _mem,
    if (!mem)
       return;
 
+   p_atomic_add(&dev->pdev->heap_used, -(int64_t)mem->heap_size);
    dr_bo_destroy(dev, mem->bo);
    vk_device_memory_destroy(&dev->vk, pAllocator, &mem->vk);
 }

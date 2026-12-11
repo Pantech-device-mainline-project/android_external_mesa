@@ -1636,7 +1636,7 @@ dr_cmd_set_layer(struct dr_cmd_buffer *cmd, uint32_t layer)
 static void
 dr_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
         uint32_t instances, uint32_t first, int32_t vertex_offset,
-        uint32_t first_instance)
+        uint32_t first_instance, uint32_t draw_id)
 {
    const struct vk_dynamic_graphics_state *dyn =
       &cmd->vk.dynamic_graphics_state;
@@ -1651,7 +1651,8 @@ dr_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
    u_foreach_bit(view, dr_view_mask(cmd)) {
       dr_cmd_set_view(cmd, view);
       dr_emit_vs_params(cmd, cmd->state.shaders[MESA_SHADER_VERTEX]->variant,
-                        0, vertex_base, first_instance, indexed, view);
+                        draw_id, vertex_base, first_instance, indexed,
+                        view);
 
       dr_cs_pkt4(cs, REG_A5XX_VFD_INDEX_OFFSET, 2);
       dr_cs_emit(cs, vertex_base);
@@ -1694,7 +1695,7 @@ dr_CmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount,
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
 
    dr_draw(cmd, false, vertexCount, instanceCount, firstVertex, 0,
-           firstInstance);
+           firstInstance, 0);
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -1705,7 +1706,40 @@ dr_CmdDrawIndexed(VkCommandBuffer commandBuffer, uint32_t indexCount,
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
 
    dr_draw(cmd, true, indexCount, instanceCount, firstIndex, vertexOffset,
-           firstInstance);
+           firstInstance, 0);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_CmdDrawMultiEXT(VkCommandBuffer commandBuffer, uint32_t drawCount,
+                   const VkMultiDrawInfoEXT *pVertexInfo,
+                   uint32_t instanceCount, uint32_t firstInstance,
+                   uint32_t stride)
+{
+   VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
+
+   for (uint32_t i = 0; i < drawCount; i++) {
+      const VkMultiDrawInfoEXT *draw = (const void *)
+         ((const uint8_t *)pVertexInfo + (size_t)i * stride);
+      dr_draw(cmd, false, draw->vertexCount, instanceCount, draw->firstVertex,
+              0, firstInstance, i);
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_CmdDrawMultiIndexedEXT(VkCommandBuffer commandBuffer, uint32_t drawCount,
+                          const VkMultiDrawIndexedInfoEXT *pIndexInfo,
+                          uint32_t instanceCount, uint32_t firstInstance,
+                          uint32_t stride, const int32_t *pVertexOffset)
+{
+   VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
+
+   for (uint32_t i = 0; i < drawCount; i++) {
+      const VkMultiDrawIndexedInfoEXT *draw = (const void *)
+         ((const uint8_t *)pIndexInfo + (size_t)i * stride);
+      dr_draw(cmd, true, draw->indexCount, instanceCount, draw->firstIndex,
+              pVertexOffset ? *pVertexOffset : draw->vertexOffset,
+              firstInstance, i);
+   }
 }
 
 /* The draws of a buffer: the CP reads their counts, the VS reads the first

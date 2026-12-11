@@ -8,6 +8,8 @@
 
 #include "dr_common.h"
 
+#include <sys/types.h>
+
 #include "common/freedreno_dev_info.h"
 
 #include "vk_physical_device.h"
@@ -43,6 +45,13 @@ struct dr_physical_device {
 
    /* the one heap: system memory */
    uint64_t heap_size;
+   /* what the memory objects take of it */
+   uint64_t heap_used;
+
+   /* the nodes of the DRM device */
+   bool has_primary;
+   dev_t primary_devid;
+   dev_t render_devid;
 
    struct vk_sync_type syncobj_type;
    /* msm has no timeline syncobjs before Linux 6.15 */
