@@ -7,6 +7,7 @@
 
 #include "vk_enum_defines.h"
 #include "vk_format.h"
+#include "vk_android.h"
 
 #include "dr_physical_device.h"
 
@@ -334,6 +335,34 @@ dr_GetPhysicalDeviceImageFormatProperties2(
                            PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO);
    VkExternalMemoryProperties external_props = { 0 };
 
+#if DETECT_OS_ANDROID
+   if (external && external->handleType ==
+       VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID) {
+      VkResult result = vk_android_get_ahb_image_properties(
+         physicalDevice, info, pImageFormatProperties);
+      if (result != VK_SUCCESS)
+         return result;
+
+      /* of one level of one layer as gralloc lays them out, see
+       * dr_image_ahb_layout()
+       */
+      if (ycbcr || vk_format_is_depth_or_stencil(info->format))
+         return VK_ERROR_FORMAT_NOT_SUPPORTED;
+      max_mips = 1;
+      max_layers = 1;
+      samples = VK_SAMPLE_COUNT_1_BIT;
+      external_props = (VkExternalMemoryProperties) {
+         .externalMemoryFeatures =
+            VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT |
+            VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
+            VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
+         .exportFromImportedHandleTypes =
+            VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
+         .compatibleHandleTypes =
+            VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
+      };
+   } else
+#endif
    if (external && external->handleType) {
       external_props = dr_external_memory_properties(external->handleType);
       if (!external_props.externalMemoryFeatures)

@@ -5,6 +5,8 @@
 
 #include "dr_buffer.h"
 
+#include "vk_android.h"
+
 #include "dr_bo.h"
 #include "dr_device.h"
 #include "dr_formats.h"
@@ -94,6 +96,14 @@ dr_GetPhysicalDeviceExternalBufferProperties(
    const VkPhysicalDeviceExternalBufferInfo *pExternalBufferInfo,
    VkExternalBufferProperties *pExternalBufferProperties)
 {
+#if DETECT_OS_ANDROID
+   if (pExternalBufferInfo->handleType ==
+       VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID) {
+      vk_android_get_ahb_buffer_properties(physicalDevice, pExternalBufferInfo,
+                                           pExternalBufferProperties);
+      return;
+   }
+#endif
    pExternalBufferProperties->externalMemoryProperties =
       dr_external_memory_properties(pExternalBufferInfo->handleType);
 }

@@ -9,12 +9,18 @@
 
 #include <sys/mman.h>
 
+#include "vk_android.h"
 #include "vk_debug_utils.h"
+
+#if DETECT_OS_ANDROID
+#include <vndk/hardware_buffer.h>
+#endif
 
 #include <unistd.h>
 
 #include "dr_bo.h"
 #include "dr_device.h"
+#include "dr_image.h"
 #include "dr_physical_device.h"
 
 VKAPI_ATTR VkResult VKAPI_CALL
@@ -56,6 +62,27 @@ dr_AllocateMemory(VkDevice _device,
       /* the memory owns the fd once imported */
       if (result == VK_SUCCESS)
          close(fd_info->fd);
+#if DETECT_OS_ANDROID
+   } else if (mem->vk.ahardware_buffer) {
+      /* the dma-buf of the AHB, imported or the runtime allocated */
+      const native_handle_t *handle =
+         AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer);
+      result = handle && handle->numFds > 0
+         ? dr_bo_import(dev, handle->data[0], &mem->bo)
+         : vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+
+      const VkMemoryDedicatedAllocateInfo *dedicated =
+         vk_find_struct_const(pAllocateInfo->pNext,
+                              MEMORY_DEDICATED_ALLOCATE_INFO);
+      VK_FROM_HANDLE(dr_image, image, dedicated ? dedicated->image
+                                                : VK_NULL_HANDLE);
+      if (result == VK_SUCCESS && image &&
+          vk_image_is_android_hardware_buffer(&image->vk)) {
+         result = dr_image_ahb_layout(dev, image, mem->vk.ahardware_buffer);
+         if (result != VK_SUCCESS)
+            dr_bo_destroy(dev, mem->bo);
+      }
+#endif
    } else {
       result = dr_bo_create(dev, pAllocateInfo->allocationSize,
                             "vkAllocateMemory()", &mem->bo);

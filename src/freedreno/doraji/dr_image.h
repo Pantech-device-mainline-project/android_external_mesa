@@ -117,4 +117,10 @@ dr_image_iova(const struct dr_image *image, uint32_t level, uint32_t layer)
    return dr_image_plane_iova(image, 0, level, layer);
 }
 
+#if DETECT_OS_ANDROID
+struct AHardwareBuffer;
+VkResult dr_image_ahb_layout(struct dr_device *dev, struct dr_image *image,
+                             struct AHardwareBuffer *ahb);
+#endif
+
 #endif /* DR_IMAGE_H */

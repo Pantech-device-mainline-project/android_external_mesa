@@ -217,17 +217,10 @@ dr_image_layout(const struct dr_physical_device *pdev, struct dr_image *image)
  * it out (gallium imports it the same), of one plane
  */
 static VkResult
-dr_image_anb_layout(struct dr_device *dev, struct dr_image *image,
-                    const VkImageCreateInfo *info)
+dr_image_gralloc_layout(struct dr_device *dev, struct dr_image *image,
+                        const VkImageDrmFormatModifierExplicitCreateInfoEXT eci,
+                        const VkSubresourceLayout *planes)
 {
-   VkImageDrmFormatModifierExplicitCreateInfoEXT eci;
-   VkSubresourceLayout planes[DR_MAX_PLANES];
-
-   VkResult result =
-      vk_android_get_anb_layout(info, &eci, planes, DR_MAX_PLANES);
-   if (result != VK_SUCCESS)
-      return result;
-
    if (eci.drmFormatModifierPlaneCount != 1 || planes[0].offset ||
        dr_image_plane_count(image->vk.format) != 1 ||
        image->vk.mip_levels != 1 || image->vk.array_layers != 1)
@@ -258,6 +251,37 @@ dr_image_anb_layout(struct dr_device *dev, struct dr_image *image,
 
    return VK_SUCCESS;
 }
+
+static VkResult
+dr_image_anb_layout(struct dr_device *dev, struct dr_image *image,
+                    const VkImageCreateInfo *info)
+{
+   VkImageDrmFormatModifierExplicitCreateInfoEXT eci;
+   VkSubresourceLayout planes[DR_MAX_PLANES];
+
+   VkResult result =
+      vk_android_get_anb_layout(info, &eci, planes, DR_MAX_PLANES);
+   if (result != VK_SUCCESS)
+      return result;
+
+   return dr_image_gralloc_layout(dev, image, eci, planes);
+}
+
+/* an image of an AHB, laid out as the buffer of the memory bound to it is */
+VkResult
+dr_image_ahb_layout(struct dr_device *dev, struct dr_image *image,
+                    struct AHardwareBuffer *ahb)
+{
+   VkImageDrmFormatModifierExplicitCreateInfoEXT eci;
+   VkSubresourceLayout planes[DR_MAX_PLANES];
+
+   VkResult result =
+      vk_android_get_ahb_layout(ahb, &eci, planes, DR_MAX_PLANES);
+   if (result != VK_SUCCESS)
+      return result;
+
+   return dr_image_gralloc_layout(dev, image, eci, planes);
+}
 #endif
 
 VKAPI_ATTR VkResult VKAPI_CALL
@@ -281,8 +305,11 @@ dr_CreateImage(VkDevice _device, const VkImageCreateInfo *pCreateInfo,
       if (result == VK_SUCCESS)
          result = vk_android_import_anb(&dev->vk, pCreateInfo, pAllocator,
                                         &image->vk);
-   } else if (vk_image_is_android_native_buffer_alias(&image->vk)) {
-      /* laid out when bound to the buffer, see dr_BindImageMemory2() */
+   } else if (vk_image_is_android_native_buffer_alias(&image->vk) ||
+              vk_image_is_android_hardware_buffer(&image->vk)) {
+      /* laid out when bound to the buffer, see dr_BindImageMemory2(), or
+       * when the memory of the AHB is, see dr_AllocateMemory()
+       */
       result = vk_android_init_deferred_image(&dev->vk, &image->vk,
                                               pCreateInfo, pAllocator);
    } else

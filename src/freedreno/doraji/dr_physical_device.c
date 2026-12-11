@@ -160,6 +160,8 @@ dr_get_device_extensions(const struct dr_physical_device *pdev,
       .EXT_queue_family_foreign = true,
 #if DETECT_OS_ANDROID
       .ANDROID_native_buffer = vk_android_get_ugralloc() != NULL,
+      .ANDROID_external_memory_android_hardware_buffer =
+         vk_android_get_ugralloc() != NULL,
 #endif
    };
 }
