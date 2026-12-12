@@ -43,6 +43,9 @@ dr_get_spirv_options(struct vk_physical_device *vk_pdev,
                      const struct vk_pipeline_robustness_state *rs)
 {
    return (struct spirv_to_nir_options) {
+      /* what is of relaxed precision in the half registers */
+      .mediump_16bit_alu = true,
+
       /* the slot of the buffer and the offset, see
        * dr_nir_lower_descriptors.c
        */
@@ -112,6 +115,8 @@ dr_preprocess_nir(struct vk_physical_device *vk_pdev, nir_shader *nir,
    }
 
    NIR_PASS(_, nir, nir_lower_var_copies);
+   NIR_PASS(_, nir, nir_lower_mediump_vars,
+            nir_var_function_temp | nir_var_shader_temp | nir_var_mem_shared);
    NIR_PASS(_, nir, nir_opt_copy_prop_vars);
    NIR_PASS(_, nir, nir_opt_combine_stores, nir_var_all);
    NIR_PASS(_, nir, nir_lower_system_values);
