@@ -145,6 +145,13 @@ dr_emit_init_hw(struct dr_cs *cs, const struct dr_device *dev)
    /* nothing of what the caches hold is of this stream */
    dr_emit_flushes(cs, dev, DR_FLUSH_ALL & ~DR_WAIT_FOR_ME);
 
+   /* the CCU as the copies and what is drawn in memory have it: another
+    * context may have left it as it is for GMEM, and the 2D engine writes
+    * other texels than it was given then
+    */
+   dr_cs_reg(cs, REG_A5XX_RB_CCU_CNTL,
+             A5XX_RB_CCU_CNTL_COLOR_OFFSET(32 * dev->pdev->info->num_sp_cores));
+
    dr_cs_reg(cs, REG_A5XX_HLSQ_UPDATE_CNTL, 0xfffff);
    dr_cs_reg(cs, REG_A5XX_PC_RESTART_INDEX, 0xffffffff);
    dr_cs_reg(cs, REG_A5XX_PC_RASTER_CNTL, 0x12);
