@@ -550,6 +550,7 @@ emit_intrinsic_image_size(struct ir3_context *ctx, nir_intrinsic_instr *intr,
       break;
    case GLSL_SAMPLER_DIM_2D:
    case GLSL_SAMPLER_DIM_RECT:
+   case GLSL_SAMPLER_DIM_MS:
       resinfo->cat6.d = array ? 3 : 2;
       break;
    case GLSL_SAMPLER_DIM_3D:
