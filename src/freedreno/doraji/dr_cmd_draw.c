@@ -786,8 +786,10 @@ dr_emit_program(struct dr_cmd_buffer *cmd, const struct dr_stage *s)
       }
 
       if (slot == VARYING_SLOT_PNTC) {
-         /* two bits each: 01 S, 10 T, 11 1 - T */
-         const uint32_t mask = 0b1101;
+         /* two bits each: 01 S, 10 T, 11 1 - T; the origin of Vulkan is
+          * at the top, as T has it
+          */
+         const uint32_t mask = 0b1001;
          uint32_t loc = inloc;
          if (compmask & 0x1) {
             vpsrepl[loc / 16] |= ((mask >> 0) & 0x3) << ((loc % 16) * 2);

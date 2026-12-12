@@ -125,9 +125,10 @@ dr_preprocess_nir(struct vk_physical_device *vk_pdev, nir_shader *nir,
    NIR_PASS(_, nir, nir_opt_dce);
 
    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
-      /* ir3 has gl_PrimitiveID in a varying */
+      /* ir3 has gl_PrimitiveID and gl_PointCoord in varyings */
       const nir_lower_sysvals_to_varyings_options sysval_options = {
          .primitive_id = true,
+         .point_coord = true,
       };
       NIR_PASS(_, nir, nir_lower_sysvals_to_varyings, &sysval_options);
    }
