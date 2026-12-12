@@ -135,7 +135,7 @@ dr_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
 
 VkResult
 dr_queue_init(struct dr_device *dev, struct dr_queue *queue,
-              const VkDeviceQueueCreateInfo *create_info)
+              const VkDeviceQueueCreateInfo *create_info, uint32_t index)
 {
    const VkDeviceQueueGlobalPriorityCreateInfoKHR *prio_info =
       vk_find_struct_const(create_info->pNext,
@@ -152,7 +152,7 @@ dr_queue_init(struct dr_device *dev, struct dr_queue *queue,
    if (!valid && dev->vk.enabled_features.globalPriorityQuery)
       return vk_error(dev, VK_ERROR_INITIALIZATION_FAILED);
 
-   VkResult result = vk_queue_init(&queue->vk, &dev->vk, create_info, 0);
+   VkResult result = vk_queue_init(&queue->vk, &dev->vk, create_info, index);
    if (result != VK_SUCCESS)
       return result;
 

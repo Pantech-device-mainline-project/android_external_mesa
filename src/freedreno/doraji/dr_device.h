@@ -20,7 +20,11 @@ struct dr_device {
    /* the render node opened again: an address space of the GPU of its own */
    int fd;
 
-   struct dr_queue queue;
+   /* the user interface of Android asks for two queues of the graphics
+    * family: each one is a submit queue of the kernel
+    */
+   struct dr_queue queues[DR_MAX_QUEUES];
+   uint32_t queue_count;
 
    /* all the buffer objects, which every submit hands the kernel */
    simple_mtx_t bo_mutex;

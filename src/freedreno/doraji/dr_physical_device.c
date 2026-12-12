@@ -810,7 +810,7 @@ dr_GetPhysicalDeviceQueueFamilyProperties2(
       p->queueFamilyProperties = (VkQueueFamilyProperties) {
          .queueFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT |
                        VK_QUEUE_TRANSFER_BIT,
-         .queueCount = 1,
+         .queueCount = DR_MAX_QUEUES,
          .timestampValidBits = 48,
          .minImageTransferGranularity = { 1, 1, 1 },
       };

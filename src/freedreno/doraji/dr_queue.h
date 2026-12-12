@@ -18,7 +18,8 @@ struct dr_queue {
 };
 
 VkResult dr_queue_init(struct dr_device *dev, struct dr_queue *queue,
-                       const VkDeviceQueueCreateInfo *create_info);
+                       const VkDeviceQueueCreateInfo *create_info,
+                       uint32_t index);
 void dr_queue_finish(struct dr_device *dev, struct dr_queue *queue);
 
 #endif /* DR_QUEUE_H */

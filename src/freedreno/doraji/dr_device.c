@@ -89,18 +89,24 @@ dr_CreateDevice(VkPhysicalDevice physicalDevice,
    if (result != VK_SUCCESS)
       goto fail_meta;
 
-   /* one queue family of one queue, which the runtime checked */
+   /* one queue family, whose queue count the runtime checked */
    for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; i++) {
-      result = dr_queue_init(dev, &dev->queue,
-                             &pCreateInfo->pQueueCreateInfos[i]);
-      if (result != VK_SUCCESS)
-         goto fail_queue;
+      const VkDeviceQueueCreateInfo *info = &pCreateInfo->pQueueCreateInfos[i];
+
+      for (uint32_t q = 0; q < info->queueCount; q++) {
+         result = dr_queue_init(dev, &dev->queues[dev->queue_count], info, q);
+         if (result != VK_SUCCESS)
+            goto fail_queue;
+         dev->queue_count++;
+      }
    }
 
    *pDevice = dr_device_to_handle(dev);
    return VK_SUCCESS;
 
 fail_queue:
+   for (uint32_t i = 0; i < dev->queue_count; i++)
+      dr_queue_finish(dev, &dev->queues[i]);
    dr_device_finish_meta(dev);
 fail_meta:
    dr_device_finish_shaders(dev);
@@ -124,8 +130,8 @@ dr_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    if (!dev)
       return;
 
-   if (dev->queue.vk.base.device)
-      dr_queue_finish(dev, &dev->queue);
+   for (uint32_t i = 0; i < dev->queue_count; i++)
+      dr_queue_finish(dev, &dev->queues[i]);
 
    dr_device_finish_meta(dev);
    dr_device_finish_shaders(dev);

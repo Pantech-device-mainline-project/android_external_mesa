@@ -23,6 +23,9 @@
 
 #include "dr_entrypoints.h"
 
+/* the queues of the one family */
+#define DR_MAX_QUEUES 2
+
 /* The highest version of the API doraji implements, for the instance */
 /* the layers of the layered renderings secondaries clear layers of */
 #define DR_LAYER_BASES 256
