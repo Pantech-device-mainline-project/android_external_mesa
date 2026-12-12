@@ -1061,13 +1061,7 @@ dr_emit_rasterizer(struct dr_cmd_buffer *cmd,
                                                                  : 1.0f));
    dr_cs_emit(cs, A5XX_GRAS_SU_POINT_SIZE(1.0f));
 
-   /* of a float depth buffer a unit of the hardware is half of one of the
-    * API, as fd5_emit.c has it
-    */
-   const VkFormat zfmt = cmd->state.render.depth_format;
-   const float units = dyn->rs.depth_bias.constant_factor *
-                       (zfmt == VK_FORMAT_D32_SFLOAT ||
-                        zfmt == VK_FORMAT_D32_SFLOAT_S8_UINT ? 2.0f : 1.0f);
+   const float units = dyn->rs.depth_bias.constant_factor;
 
    dr_cs_pkt4(cs, REG_A5XX_GRAS_SU_POLY_OFFSET_SCALE, 3);
    dr_cs_emit(cs, A5XX_GRAS_SU_POLY_OFFSET_SCALE(dyn->rs.depth_bias.slope_factor));
