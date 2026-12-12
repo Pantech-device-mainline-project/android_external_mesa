@@ -49,6 +49,8 @@ struct dr_render_state {
    VkRect2D area;
    uint32_t layer_count;
    VkSampleCountFlagBits samples;
+   /* nothing drawn to: the draws have the samples of the pipeline */
+   bool no_attachments;
 
    /* multiview: the draws are repeated for each view, to its layer */
    uint32_t view_mask;

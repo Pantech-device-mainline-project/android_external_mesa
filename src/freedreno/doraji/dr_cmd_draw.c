@@ -330,6 +330,10 @@ dr_CmdBeginRendering(VkCommandBuffer commandBuffer,
       }
    }
 
+   r->no_attachments = !r->depth && !r->stencil;
+   for (uint32_t i = 0; i < r->color_count; i++)
+      r->no_attachments &= !r->color[i];
+
    /* what was drawn or copied before is in memory, for the RB to read; what
     * the shaders stored, out of UCHE only if they may have
     */
@@ -1041,7 +1045,11 @@ dr_emit_rasterizer(struct dr_cmd_buffer *cmd,
       dr_topology_is_points_or_lines(dyn->ia.primitive_topology)
          ? dyn->ia.primitive_topology > VK_PRIMITIVE_TOPOLOGY_POINT_LIST
          : polymode == PC_DRAW_LINES;
-   dr_emit_msaa_lines(cs, cmd->state.render.samples,
+   const struct dr_render_state *r = &cmd->state.render;
+   dr_emit_msaa_lines(cs,
+                      r->no_attachments
+                         ? MAX2(dyn->ms.rasterization_samples, 1)
+                         : r->samples,
                       lines && dyn->rs.line.mode ==
                                   VK_LINE_RASTERIZATION_MODE_BRESENHAM_KHR);
 
