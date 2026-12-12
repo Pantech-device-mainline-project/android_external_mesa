@@ -110,6 +110,11 @@ struct dr_vertex_buffer {
 struct dr_cmd_state {
    uint32_t dirty;
 
+   /* the start of the occlusion query going on, 0 if none: what the meta
+    * draws count is taken off it
+    */
+   uint64_t occlusion_start;
+
    /* whether shaders may have left what they stored in UCHE, which a render
     * pass flushes before it draws over the memory
     */
@@ -244,6 +249,12 @@ void dr_cmd_inherit_rendering(struct dr_cmd_buffer *cmd,
  */
 void *dr_cmd_alloc(struct dr_cmd_buffer *cmd, uint32_t size, uint32_t alignment,
                    uint64_t *iova);
+
+/* dr_query.c: the samples the draws between them pass not counted in the
+ * occlusion query going on, at the scratch of dr_query_pause()
+ */
+uint64_t dr_query_pause(struct dr_cmd_buffer *cmd);
+void dr_query_resume(struct dr_cmd_buffer *cmd, uint64_t scratch);
 
 /* dr_cmd_dispatch.c */
 void dr_emit_shader_obj(struct dr_cs *cs, const struct dr_shader *shader,

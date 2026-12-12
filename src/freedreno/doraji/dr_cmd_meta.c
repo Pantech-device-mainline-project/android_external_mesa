@@ -142,6 +142,7 @@ struct dr_meta_save {
    struct dr_vertex_buffer vb0;
    struct dr_descriptor_set *set0;
    uint32_t push_constants[DR_MAX_PUSH_CONSTANTS_SIZE / 4];
+   uint64_t query_scratch;
 };
 
 static void
@@ -155,6 +156,7 @@ dr_meta_begin(struct dr_cmd_buffer *cmd, struct dr_meta_save *save)
    save->set0 = cmd->state.descriptors[0].sets[0];
    memcpy(save->push_constants, cmd->state.push_constants,
           sizeof(save->push_constants));
+   save->query_scratch = dr_query_pause(cmd);
 }
 
 static void
@@ -175,6 +177,7 @@ dr_meta_end(struct dr_cmd_buffer *cmd, const struct dr_meta_save *save)
           sizeof(save->push_constants));
 
    cmd->state.dirty = DR_DIRTY_ALL;
+   dr_query_resume(cmd, save->query_scratch);
 }
 
 /* What the render pass draws to, for the pipelines of vk_meta */

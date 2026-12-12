@@ -221,6 +221,79 @@ dr_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
    if (cmd->state.render.active)
       cmd->state.render.no_binning = true;
    dr_emit_sample_count(cmd, dr_query_field(pool, query, start));
+   cmd->state.occlusion_start = dr_query_field(pool, query, start);
+}
+
+/* the count written over a mark, waited for */
+static void
+dr_emit_sample_count_wait(struct dr_cmd_buffer *cmd, uint64_t iova)
+{
+   struct dr_cs *cs = &cmd->cs;
+
+   dr_mem_write64(cs, iova, ~0ull);
+   dr_cs_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
+
+   dr_emit_sample_count(cmd, iova);
+
+   dr_cs_pkt7(cs, CP_WAIT_REG_MEM, 6);
+   dr_cs_emit(cs, CP_WAIT_REG_MEM_0_FUNCTION(WRITE_NE) |
+                  CP_WAIT_REG_MEM_0_POLL(POLL_MEMORY));
+   dr_cs_emit_qw(cs, iova);
+   dr_cs_emit(cs, CP_WAIT_REG_MEM_3_REF(0xffffffff));
+   dr_cs_emit(cs, CP_WAIT_REG_MEM_4_MASK(0xffffffff));
+   dr_cs_emit(cs, CP_WAIT_REG_MEM_5_DELAY_LOOP_CYCLES(16));
+}
+
+uint64_t
+dr_query_pause(struct dr_cmd_buffer *cmd)
+{
+   uint64_t scratch;
+
+   if (!cmd->state.occlusion_start ||
+       !dr_cmd_alloc(cmd, 32, 16, &scratch))
+      return 0;
+   dr_emit_sample_count_wait(cmd, scratch);
+   return scratch;
+}
+
+void
+dr_query_resume(struct dr_cmd_buffer *cmd, uint64_t scratch)
+{
+   struct dr_cs *cs = &cmd->cs;
+   const uint64_t start = cmd->state.occlusion_start;
+
+   if (!scratch || !start)
+      return;
+   dr_emit_sample_count_wait(cmd, scratch + 16);
+
+   /* start += after - before */
+   dr_cs_pkt7(cs, CP_MEM_TO_MEM, 9);
+   dr_cs_emit(cs, CP_MEM_TO_MEM_0_DOUBLE | CP_MEM_TO_MEM_0_NEG_C);
+   dr_cs_emit_qw(cs, start);
+   dr_cs_emit_qw(cs, start);
+   dr_cs_emit_qw(cs, scratch + 16);
+   dr_cs_emit_qw(cs, scratch);
+   dr_cs_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
+}
+
+/* In a render pass of several views, the query takes as many in a row: the
+ * first counts them all, and the others are there, of nothing
+ */
+static void
+dr_query_end_views(struct dr_cmd_buffer *cmd, struct dr_query_pool *pool,
+                   uint32_t query)
+{
+   struct dr_cs *cs = &cmd->cs;
+   const uint32_t views = cmd->state.render.active
+                             ? util_bitcount(cmd->state.render.view_mask)
+                             : 0;
+
+   for (uint32_t i = 1; i < views; i++) {
+      dr_cs_pkt7(cs, CP_MEM_WRITE, 6);
+      dr_cs_emit_qw(cs, dr_query_iova(pool, query + i));
+      dr_cs_emit_qw(cs, 1); /* available */
+      dr_cs_emit_qw(cs, 0); /* result */
+   }
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -232,6 +305,8 @@ dr_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
    struct dr_cs *cs = &cmd->cs;
    const uint64_t stop = dr_query_field(pool, query, stop);
    const uint64_t result = dr_query_field(pool, query, result);
+
+   cmd->state.occlusion_start = 0;
 
    /* the count written over a mark, which is then waited away */
    dr_mem_write64(cs, stop, ~0ull);
@@ -257,6 +332,7 @@ dr_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
    dr_cs_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
 
    dr_mem_write64(cs, dr_query_field(pool, query, available), 1);
+   dr_query_end_views(cmd, pool, query);
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -272,17 +348,40 @@ dr_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
    if (cmd->state.render.active)
       cmd->state.render.no_gmem = true;
 
-   /* after all that was before it */
+   /* in a render pass of several views, one for each view in a row */
+   const uint32_t views =
+      cmd->state.render.active && cmd->state.render.view_mask
+         ? util_bitcount(cmd->state.render.view_mask)
+         : 1;
+
+   /* after all that was before it, over a mark the availability waits to
+    * be gone: the event writes after the CP goes on
+    */
+   for (uint32_t i = 0; i < views; i++)
+      dr_mem_write64(cs, dr_query_field(pool, query + i, result), ~0ull);
+   dr_cs_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
    dr_cs_wfi(cs);
-   dr_cs_pkt7(cs, CP_EVENT_WRITE, 4);
-   dr_cs_emit(cs, CP_EVENT_WRITE_0_EVENT(RB_DONE_TS) |
-                  CP_EVENT_WRITE_0_TIMESTAMP);
-   dr_cs_emit_qw(cs, dr_query_field(pool, query, result));
-   dr_cs_emit(cs, 0);
+   for (uint32_t i = 0; i < views; i++) {
+      dr_cs_pkt7(cs, CP_EVENT_WRITE, 4);
+      dr_cs_emit(cs, CP_EVENT_WRITE_0_EVENT(RB_DONE_TS) |
+                     CP_EVENT_WRITE_0_TIMESTAMP);
+      dr_cs_emit_qw(cs, dr_query_field(pool, query + i, result));
+      dr_cs_emit(cs, 0);
+   }
 
    dr_cs_wfi(cs);
-   dr_cs_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
-   dr_mem_write64(cs, dr_query_field(pool, query, available), 1);
+   for (uint32_t i = 0; i < views; i++) {
+      dr_cs_pkt7(cs, CP_WAIT_REG_MEM, 6);
+      dr_cs_emit(cs, CP_WAIT_REG_MEM_0_FUNCTION(WRITE_NE) |
+                     CP_WAIT_REG_MEM_0_POLL(POLL_MEMORY));
+      /* the high half, which a timestamp never has all ones */
+      dr_cs_emit_qw(cs, dr_query_field(pool, query + i, result) + 4);
+      dr_cs_emit(cs, CP_WAIT_REG_MEM_3_REF(0xffffffff));
+      dr_cs_emit(cs, CP_WAIT_REG_MEM_4_MASK(0xffffffff));
+      dr_cs_emit(cs, CP_WAIT_REG_MEM_5_DELAY_LOOP_CYCLES(16));
+   }
+   for (uint32_t i = 0; i < views; i++)
+      dr_mem_write64(cs, dr_query_field(pool, query + i, available), 1);
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -306,6 +405,8 @@ dr_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
     */
    dr_cs_wfi(cs);
    dr_cs_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
+   /* nor read by CP_COND_EXEC ahead of the writes of the ME */
+   dr_cs_pkt7(cs, CP_WAIT_FOR_ME, 0);
 
    for (uint32_t i = 0; i < queryCount; i++) {
       const uint32_t query = firstQuery + i;
