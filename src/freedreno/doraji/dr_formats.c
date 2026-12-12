@@ -271,7 +271,15 @@ dr_GetPhysicalDeviceImageFormatProperties2(
    if (!features)
       return VK_ERROR_FORMAT_NOT_SUPPORTED;
 
-   const VkImageUsageFlags usage = info->usage;
+   /* of extended usage, what one of the formats of its views supports,
+    * which the features of those formats tell, as Turnip has it; but the
+    * compressed images, whose views of blocks the shaders do not store to
+    */
+   const VkImageUsageFlags usage =
+      (info->flags & VK_IMAGE_CREATE_EXTENDED_USAGE_BIT) &&
+            !vk_format_is_compressed(info->format)
+         ? 0
+         : info->usage;
    if (((usage & VK_IMAGE_USAGE_SAMPLED_BIT) &&
         !(features & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT)) ||
        ((usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
