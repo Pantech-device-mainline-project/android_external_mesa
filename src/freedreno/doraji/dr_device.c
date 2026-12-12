@@ -144,6 +144,7 @@ dr_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    util_dynarray_fini(&dev->old_scratch_bos);
    simple_mtx_destroy(&dev->scratch_mutex);
    dr_bo_destroy(dev, dev->global_bo);
+   dr_bo_cache_finish(dev);
    assert(list_is_empty(&dev->bos));
    simple_mtx_destroy(&dev->vsc_mutex);
 

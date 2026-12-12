@@ -25,7 +25,7 @@ static void
 dr_cmd_upload_reset(struct dr_cmd_buffer *cmd)
 {
    util_dynarray_foreach(&cmd->upload.bos, struct dr_bo *, bo)
-      dr_bo_destroy(cmd->cs.dev, *bo);
+      dr_bo_cache_put(cmd->cs.dev, *bo);
    util_dynarray_clear(&cmd->upload.bos);
    cmd->upload.offset = 0;
 }
@@ -45,13 +45,9 @@ dr_cmd_alloc(struct dr_cmd_buffer *cmd, uint32_t size, uint32_t alignment,
 
    if (!bo) {
       VkResult result =
-         dr_bo_create(cmd->cs.dev, MAX2(align(size, 4096), DR_CMD_UPLOAD_SIZE),
-                      "upload", &bo);
-      if (result == VK_SUCCESS) {
-         result = dr_bo_map(cmd->cs.dev, bo);
-         if (result != VK_SUCCESS)
-            dr_bo_destroy(cmd->cs.dev, bo);
-      }
+         dr_bo_cache_get(cmd->cs.dev,
+                         MAX2(align(size, 4096), DR_CMD_UPLOAD_SIZE), "upload",
+                         &bo);
       if (result != VK_SUCCESS) {
          vk_command_buffer_set_error(&cmd->vk, result);
          return NULL;

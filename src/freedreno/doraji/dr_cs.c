@@ -26,7 +26,7 @@ void
 dr_cs_reset(struct dr_cs *cs)
 {
    util_dynarray_foreach(&cs->chunks, struct dr_cs_chunk, chunk)
-      dr_bo_destroy(cs->dev, chunk->bo);
+      dr_bo_cache_put(cs->dev, chunk->bo);
    util_dynarray_clear(&cs->chunks);
 
    cs->cur = cs->end = NULL;
@@ -99,12 +99,8 @@ dr_cs_reserve_slow(struct dr_cs *cs, uint32_t dwords)
       .size_dw = size_dw,
    };
 
-   VkResult result = dr_bo_create(cs->dev, size_dw * 4, cs->name, &chunk.bo);
-   if (result == VK_SUCCESS) {
-      result = dr_bo_map(cs->dev, chunk.bo);
-      if (result != VK_SUCCESS)
-         dr_bo_destroy(cs->dev, chunk.bo);
-   }
+   VkResult result =
+      dr_bo_cache_get(cs->dev, size_dw * 4, cs->name, &chunk.bo);
    if (result != VK_SUCCESS) {
       cs->status = result;
       cs->cur = cs->end = NULL;

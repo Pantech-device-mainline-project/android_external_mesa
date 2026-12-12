@@ -26,6 +26,10 @@
 /* the queues of the one family */
 #define DR_MAX_QUEUES 2
 
+/* the BOs kept of the command buffers, and the largest of them */
+#define DR_BO_CACHE_SIZE 64
+#define DR_BO_CACHE_MAX_BYTES (256 * 1024)
+
 /* The highest version of the API doraji implements, for the instance */
 /* the layers of the layered renderings secondaries clear layers of */
 #define DR_LAYER_BASES 256

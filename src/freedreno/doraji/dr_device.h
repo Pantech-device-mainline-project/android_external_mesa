@@ -31,6 +31,13 @@ struct dr_device {
    struct list_head bos;
    uint32_t bo_count;
 
+   /* the BOs of the command buffers that were reset, mapped, for the next
+    * ones: a new one each frame is a round of the kernel and of page
+    * faults each frame
+    */
+   struct dr_bo *bo_cache[DR_BO_CACHE_SIZE];
+   uint32_t bo_cache_count;
+
    /* what the GPU reads and writes for the device as a whole, see
     * struct dr_global
     */

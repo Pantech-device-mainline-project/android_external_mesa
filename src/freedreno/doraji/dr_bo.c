@@ -185,3 +185,52 @@ dr_bo_map(struct dr_device *dev, struct dr_bo *bo)
    bo->map = map;
    return VK_SUCCESS;
 }
+
+VkResult
+dr_bo_cache_get(struct dr_device *dev, uint64_t size, const char *name,
+                struct dr_bo **out)
+{
+   size = align64(size, 4096);
+
+   simple_mtx_lock(&dev->bo_mutex);
+   for (uint32_t i = dev->bo_cache_count; i-- > 0;) {
+      struct dr_bo *bo = dev->bo_cache[i];
+      if (bo->size != size)
+         continue;
+      dev->bo_cache[i] = dev->bo_cache[--dev->bo_cache_count];
+      simple_mtx_unlock(&dev->bo_mutex);
+      *out = bo;
+      return VK_SUCCESS;
+   }
+   simple_mtx_unlock(&dev->bo_mutex);
+
+   VkResult result = dr_bo_create(dev, size, name, out);
+   if (result != VK_SUCCESS)
+      return result;
+   result = dr_bo_map(dev, *out);
+   if (result != VK_SUCCESS)
+      dr_bo_destroy(dev, *out);
+   return result;
+}
+
+void
+dr_bo_cache_put(struct dr_device *dev, struct dr_bo *bo)
+{
+   if (bo->size <= DR_BO_CACHE_MAX_BYTES) {
+      simple_mtx_lock(&dev->bo_mutex);
+      if (dev->bo_cache_count < DR_BO_CACHE_SIZE) {
+         dev->bo_cache[dev->bo_cache_count++] = bo;
+         simple_mtx_unlock(&dev->bo_mutex);
+         return;
+      }
+      simple_mtx_unlock(&dev->bo_mutex);
+   }
+   dr_bo_destroy(dev, bo);
+}
+
+void
+dr_bo_cache_finish(struct dr_device *dev)
+{
+   while (dev->bo_cache_count)
+      dr_bo_destroy(dev, dev->bo_cache[--dev->bo_cache_count]);
+}
