@@ -79,6 +79,24 @@ lower_fine_derivative(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 }
 
 
+/* The uniform buffers read in branches as well as the others go to the
+ * constants: ir3 moves there only the loads it may run ahead, and what is
+ * past the buffer the draw loads as zero
+ */
+static bool
+speculate_ubo_load(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_load_ubo)
+      return false;
+
+   const enum gl_access_qualifier access = nir_intrinsic_access(intr);
+   if ((access & ACCESS_VOLATILE) || (access & ACCESS_CAN_SPECULATE))
+      return false;
+
+   nir_intrinsic_set_access(intr, access | ACCESS_CAN_SPECULATE);
+   return true;
+}
+
 static void
 dr_preprocess_nir(struct vk_physical_device *vk_pdev, nir_shader *nir,
                   const struct vk_pipeline_robustness_state *rs)
@@ -492,6 +510,8 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    NIR_PASS(_, nir, nir_lower_explicit_io,
             nir_var_mem_ubo | nir_var_mem_ssbo,
             nir_address_format_32bit_index_offset);
+   NIR_PASS(_, nir, nir_shader_intrinsics_pass, speculate_ubo_load,
+            nir_metadata_all, NULL);
    /* the base and the offset apart, as the global loads of ir3 take them */
    NIR_PASS(_, nir, nir_convert_address_format, nir_var_mem_global,
             nir_address_format_64bit_global,
