@@ -18,6 +18,7 @@
 #include "util/os_misc.h"
 #include "util/u_atomic.h"
 
+#include "vk_memory.h"
 #include "vk_shader_module.h"
 
 #include "vk_drm_syncobj.h"
@@ -722,6 +723,12 @@ dr_physical_device_try_create(struct vk_instance *vk_instance,
    if (result != VK_SUCCESS)
       goto fail;
 
+   pdev->budget = vk_memory_budget_acquire(pdev->render_devid);
+   if (!pdev->budget) {
+      result = vk_error(instance, VK_ERROR_OUT_OF_HOST_MEMORY);
+      goto fail;
+   }
+
    const struct ir3_compiler_options ir3_options = {
       .disable_cache = true,
       .bindless_fb_read_descriptor = -1,
@@ -758,6 +765,8 @@ dr_physical_device_try_create(struct vk_instance *vk_instance,
    return VK_SUCCESS;
 
 fail:
+   if (pdev->budget)
+      vk_memory_budget_release(pdev->budget);
    if (pdev->compiler)
       ir3_compiler_destroy(pdev->compiler);
    close(fd);
@@ -772,6 +781,7 @@ dr_physical_device_destroy(struct vk_physical_device *vk_pdev)
       container_of(vk_pdev, struct dr_physical_device, vk);
 
    vk_physical_device_finish(&pdev->vk);
+   vk_memory_budget_release(pdev->budget);
    ir3_compiler_destroy(pdev->compiler);
    close(pdev->fd);
    vk_free(&pdev->vk.instance->alloc, pdev);
@@ -853,7 +863,7 @@ dr_GetPhysicalDeviceMemoryProperties2(
       vk_find_struct(pMemoryProperties->pNext,
                      PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT);
    if (budget) {
-      const uint64_t used = p_atomic_read(&pdev->heap_used);
+      const uint64_t used = vk_memory_budget_used(pdev->budget, 0);
       /* at most 90% of what the system has free, as turnip */
       budget->heapBudget[0] = vk_physical_device_heap_budget_from_system(
          &pdev->vk, 0.9f, pdev->heap_size, used);

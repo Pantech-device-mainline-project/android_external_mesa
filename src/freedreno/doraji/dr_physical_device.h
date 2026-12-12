@@ -45,8 +45,10 @@ struct dr_physical_device {
 
    /* the one heap: system memory */
    uint64_t heap_size;
-   /* what the memory objects take of it */
-   uint64_t heap_used;
+   /* what the memory objects take of it, of all the instances of the
+    * process
+    */
+   struct vk_memory_budget *budget;
 
    /* the nodes of the DRM device */
    bool has_primary;

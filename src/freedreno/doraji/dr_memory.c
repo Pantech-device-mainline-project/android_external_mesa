@@ -10,6 +10,7 @@
 #include <sys/mman.h>
 
 #include "vk_android.h"
+#include "vk_memory.h"
 #include "vk_debug_utils.h"
 
 #if DETECT_OS_ANDROID
@@ -88,7 +89,7 @@ dr_AllocateMemory(VkDevice _device,
                             "vkAllocateMemory()", &mem->bo);
       if (result == VK_SUCCESS) {
          mem->heap_size = mem->bo->size;
-         p_atomic_add(&dev->pdev->heap_used, mem->heap_size);
+         vk_memory_budget_add(dev->pdev->budget, 0, mem->heap_size);
       }
    }
 
@@ -120,7 +121,7 @@ dr_FreeMemory(VkDevice _device, VkDeviceMemory _mem,
    if (!mem)
       return;
 
-   p_atomic_add(&dev->pdev->heap_used, -(int64_t)mem->heap_size);
+   vk_memory_budget_sub(dev->pdev->budget, 0, mem->heap_size);
    vk_device_memory_report_emit(&dev->vk, VK_SUCCESS, false,
                                 mem->vk.import_handle_type != 0,
                                 mem->bo->handle, mem->bo->size,
