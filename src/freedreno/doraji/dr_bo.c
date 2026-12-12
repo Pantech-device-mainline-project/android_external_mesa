@@ -82,16 +82,19 @@ dr_bo_import(struct dr_device *dev, int fd, struct dr_bo **out)
    const off_t size = lseek(fd, 0, SEEK_END);
    uint64_t iova;
    struct dr_bo *bo = NULL;
+   VkResult result = VK_ERROR_INVALID_EXTERNAL_HANDLE;
 
    if (size > 0 &&
-       !dr_drm_gem_info(dev->fd, handle, MSM_INFO_GET_IOVA, &iova))
+       !dr_drm_gem_info(dev->fd, handle, MSM_INFO_GET_IOVA, &iova)) {
       bo = vk_zalloc(&dev->vk.alloc, sizeof(*bo), 8,
                      VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+      result = VK_ERROR_OUT_OF_HOST_MEMORY;
+   }
 
    if (!bo) {
       simple_mtx_unlock(&dev->bo_mutex);
       dr_drm_gem_close(dev->fd, handle);
-      return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+      return vk_error(dev, result);
    }
 
    bo->handle = handle;
