@@ -114,7 +114,16 @@ dr_get_format_features(VkFormat vk_format, VkFormatFeatureFlags2 *linear,
    /* what the shaders store to through the SSBO state: not the sRGB
     * formats, which the stores do not encode
     */
-   const bool storage = texture && !zs && !npot &&
+   /* nor those the stores write wrong: the packed ones of 16 bits, the
+    * shared exponent, alpha alone, and 10:10:10:2 the other way round
+    */
+   const bool bad_store =
+      (desc->block.bits == 16 && !desc->is_array) ||
+      format == PIPE_FORMAT_R9G9B9E5_FLOAT ||
+      format == PIPE_FORMAT_A8_UNORM ||
+      format == PIPE_FORMAT_B10G10R10A2_UNORM ||
+      format == PIPE_FORMAT_B10G10R10A2_UINT;
+   const bool storage = texture && !zs && !npot && !bad_store &&
                         !util_format_is_compressed(format) &&
                         !util_format_is_srgb(format);
    const bool atomic = format == PIPE_FORMAT_R32_UINT ||
