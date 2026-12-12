@@ -397,7 +397,8 @@ dr_nir_lower_view_index(nir_shader *nir, bool multiview)
       nir_builder b = nir_builder_at(nir_after_impl(impl));
       nir_store_var(&b, out, nir_load_view_index(&b), 0x1);
       nir_progress(true, impl, nir_metadata_control_flow);
-   } else if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+   } else if (nir->info.stage == MESA_SHADER_FRAGMENT || !multiview) {
+      /* of a render pass of no multiview, 0 in every stage */
       struct dr_view_index_state state = { .multiview = multiview };
       nir_shader_intrinsics_pass(nir, lower_fs_view_index,
                                  nir_metadata_control_flow, &state);
