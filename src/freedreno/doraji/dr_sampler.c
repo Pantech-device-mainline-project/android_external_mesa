@@ -154,27 +154,23 @@ dr_sampler_desc_init(struct dr_sampler_desc *desc,
                        state->border_color == VK_BORDER_COLOR_INT_CUSTOM_EXT;
 
    /* the texture unit swizzles the border colour as the texels, by the
-    * swizzle of the view: of the one the sampler is said to be used with,
-    * swizzled back
+    * swizzle of the view, as the swizzle the sampler is said to be used
+    * with wants it
     */
    VkClearColorValue value = state->border_color_value;
-   const VkComponentSwizzle swz[4] = {
-      state->border_color_component_mapping.r,
-      state->border_color_component_mapping.g,
-      state->border_color_component_mapping.b,
-      state->border_color_component_mapping.a,
-   };
-   for (unsigned c = 0; c < 4; c++) {
-      const VkComponentSwizzle from =
-         swz[c] == VK_COMPONENT_SWIZZLE_IDENTITY ? VK_COMPONENT_SWIZZLE_R + c
-                                                 : swz[c];
-      if (from >= VK_COMPONENT_SWIZZLE_R && from <= VK_COMPONENT_SWIZZLE_A &&
-          from != VK_COMPONENT_SWIZZLE_R + c)
-         value.uint32[from - VK_COMPONENT_SWIZZLE_R] =
-            state->border_color_value.uint32[c];
-   }
 
-   if (vk_border_color_is_custom(state->border_color)) {
+   /* opaque black is (1, 0, 0, 0) in the channels of alpha alone, as A8:
+    * put in the order of the texture at the draw, as the custom colours
+    * without format
+    */
+   const bool opaque_black =
+      state->border_color == VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK ||
+      state->border_color == VK_BORDER_COLOR_INT_OPAQUE_BLACK;
+   if (opaque_black) {
+      desc->bcolor_formatless = true;
+      desc->bcolor_int = is_int;
+      desc->bcolor_value = value;
+   } else if (vk_border_color_is_custom(state->border_color)) {
       if (state->format != VK_FORMAT_UNDEFINED) {
          dr_bcolor_order(&value, vk_format_to_pipe_format(state->format));
       } else {
