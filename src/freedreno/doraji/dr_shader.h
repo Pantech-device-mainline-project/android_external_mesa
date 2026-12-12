@@ -109,8 +109,12 @@ struct dr_shader {
 
    struct ir3_shader_variant *variant;
 
-   /* the instructions, then the constant data of the shader */
+   /* the instructions, then the constant data of the shader: size bytes at
+    * iova, of a BO other shaders are in too
+    */
    struct dr_bo *bo;
+   uint64_t iova;
+   void *map;
 
    struct dr_slot_map slots;
 

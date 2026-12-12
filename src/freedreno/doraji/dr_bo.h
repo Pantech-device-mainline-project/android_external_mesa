@@ -28,6 +28,8 @@ VkResult dr_bo_create(struct dr_device *dev, uint64_t size, const char *name,
 VkResult dr_bo_import(struct dr_device *dev, int fd, struct dr_bo **out);
 int dr_bo_export(struct dr_device *dev, struct dr_bo *bo);
 void dr_bo_destroy(struct dr_device *dev, struct dr_bo *bo);
+/* one more dr_bo_destroy() until it is */
+void dr_bo_ref(struct dr_device *dev, struct dr_bo *bo);
 VkResult dr_bo_map(struct dr_device *dev, struct dr_bo *bo);
 
 /* For the command buffers: a mapped BO of size bytes, one given back before

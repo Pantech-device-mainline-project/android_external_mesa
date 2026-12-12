@@ -30,6 +30,9 @@
 #define DR_BO_CACHE_SIZE 64
 #define DR_BO_CACHE_MAX_BYTES (256 * 1024)
 
+/* the BOs the shaders share, each shader on pages of its own */
+#define DR_SHADER_BO_SIZE (256 * 1024)
+
 /* The highest version of the API doraji implements, for the instance */
 /* the layers of the layered renderings secondaries clear layers of */
 #define DR_LAYER_BASES 256

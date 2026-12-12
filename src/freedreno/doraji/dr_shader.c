@@ -212,6 +212,56 @@ dr_shader_destroy(struct vk_device *vk_dev, struct vk_shader *vk_shader,
    vk_shader_free(vk_dev, alloc, vk_shader);
 }
 
+/* size bytes, of whole pages, for the shader: of the BO the shaders share,
+ * which lives until the last of them, or of its own if it is large
+ */
+static VkResult
+dr_shader_alloc(struct dr_device *dev, struct dr_shader *shader, uint32_t size)
+{
+   VkResult result = VK_SUCCESS;
+   uint32_t offset = 0;
+
+   if (size > DR_SHADER_BO_SIZE / 4) {
+      result = dr_bo_create(dev, size, "shader", &shader->bo);
+      if (result != VK_SUCCESS)
+         return result;
+      result = dr_bo_map(dev, shader->bo);
+      if (result != VK_SUCCESS) {
+         dr_bo_destroy(dev, shader->bo);
+         shader->bo = NULL;
+         return result;
+      }
+   } else {
+      simple_mtx_lock(&dev->shader_mutex);
+      if (!dev->shader_bo ||
+          dev->shader_bo_offset + size > dev->shader_bo->size) {
+         struct dr_bo *bo;
+         result = dr_bo_create(dev, DR_SHADER_BO_SIZE, "shaders", &bo);
+         if (result == VK_SUCCESS) {
+            result = dr_bo_map(dev, bo);
+            if (result != VK_SUCCESS)
+               dr_bo_destroy(dev, bo);
+         }
+         if (result != VK_SUCCESS) {
+            simple_mtx_unlock(&dev->shader_mutex);
+            return result;
+         }
+         dr_bo_destroy(dev, dev->shader_bo);
+         dev->shader_bo = bo;
+         dev->shader_bo_offset = 0;
+      }
+      shader->bo = dev->shader_bo;
+      dr_bo_ref(dev, shader->bo);
+      offset = dev->shader_bo_offset;
+      dev->shader_bo_offset += size;
+      simple_mtx_unlock(&dev->shader_mutex);
+   }
+
+   shader->iova = shader->bo->iova + offset;
+   shader->map = (uint8_t *)shader->bo->map + offset;
+   return VK_SUCCESS;
+}
+
 /* The instructions and the constant data where the GPU reads them, and the
  * private memory
  */
@@ -229,14 +279,11 @@ dr_shader_upload(struct dr_device *dev, struct dr_shader *shader)
       (bakes ? DR_BAKED_PROGRAMS * DR_BAKED_PROGRAM_DW * 4 : 0);
 
    shader->serial = p_atomic_inc_return(&dev->shader_serial);
-   result = dr_bo_create(dev, align(size, 4096), "shader", &shader->bo);
+   result = dr_shader_alloc(dev, shader, align(size, 4096));
    if (result != VK_SUCCESS)
       return result;
    simple_mtx_init(&shader->bake_mutex, mtx_plain);
-   result = dr_bo_map(dev, shader->bo);
-   if (result != VK_SUCCESS)
-      return result;
-   memcpy(shader->bo->map, v->bin, v->info.size);
+   memcpy(shader->map, v->bin, v->info.size);
 
    if (v->pvtmem_size) {
       const struct fd_dev_info *info = dev->pdev->info;

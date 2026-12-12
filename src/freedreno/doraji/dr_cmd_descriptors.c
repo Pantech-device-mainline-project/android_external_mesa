@@ -391,7 +391,7 @@ dr_emit_ubos(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
       va[i] = 0;
       size[i] = 0;
       if (i == const_state->consts_ubo.idx) {
-         va[i] = shader->bo->iova + v->info.constant_data_offset;
+         va[i] = shader->iova + v->info.constant_data_offset;
          size[i] = v->constant_data_size;
       } else if (i < shader->slots.count[DR_SLOT_UBO]) {
          va[i] = dr_slot_buffer(cmd, ds, &shader->slots.ubo[i], &size[i]);
@@ -457,7 +457,7 @@ dr_emit_ubo_ranges(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
        */
       uint32_t in_buffer = 0;
       if (block == const_state->consts_ubo.idx) {
-         va = shader->bo->iova + v->info.constant_data_offset;
+         va = shader->iova + v->info.constant_data_offset;
          in_buffer = size;
       } else if (block < shader->slots.count[DR_SLOT_UBO]) {
          uint32_t buffer_size;

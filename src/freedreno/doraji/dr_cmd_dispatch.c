@@ -21,7 +21,7 @@ dr_emit_shader_obj(struct dr_cs *cs, const struct dr_shader *shader,
                    uint32_t reg)
 {
    dr_cs_pkt4(cs, reg, 6);
-   dr_cs_emit_qw(cs, shader->bo->iova); /* SP_xS_OBJ_START */
+   dr_cs_emit_qw(cs, shader->iova); /* SP_xS_OBJ_START */
    dr_cs_emit(cs, A5XX_SP_VS_PVT_MEM_PARAM_MEMSIZEPERITEM(
                      shader->pvtmem.per_fiber_size) |
                   A5XX_SP_VS_PVT_MEM_PARAM_HWSTACKOFFSET(
@@ -44,7 +44,7 @@ dr_emit_shader_load(struct dr_cs *cs, const struct dr_shader *shader,
                   CP_LOAD_STATE4_0_STATE_BLOCK(sb) |
                   CP_LOAD_STATE4_0_NUM_UNIT(v->instrlen));
    dr_cs_emit_qw(cs, CP_LOAD_STATE4_1_STATE_TYPE(ST4_SHADER) |
-                     shader->bo->iova);
+                     shader->iova);
 }
 
 static void

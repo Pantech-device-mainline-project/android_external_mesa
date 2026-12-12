@@ -38,6 +38,13 @@ struct dr_device {
    struct dr_bo *bo_cache[DR_BO_CACHE_SIZE];
    uint32_t bo_cache_count;
 
+   /* the BO the next shaders go to, from shader_bo_offset on: one BO a
+    * shader is hundreds of them for every submit to hand the kernel
+    */
+   simple_mtx_t shader_mutex;
+   struct dr_bo *shader_bo;
+   uint32_t shader_bo_offset;
+
    /* what the GPU reads and writes for the device as a whole, see
     * struct dr_global
     */

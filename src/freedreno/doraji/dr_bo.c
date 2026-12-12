@@ -234,3 +234,11 @@ dr_bo_cache_finish(struct dr_device *dev)
    while (dev->bo_cache_count)
       dr_bo_destroy(dev, dev->bo_cache[--dev->bo_cache_count]);
 }
+
+void
+dr_bo_ref(struct dr_device *dev, struct dr_bo *bo)
+{
+   simple_mtx_lock(&dev->bo_mutex);
+   bo->refcnt++;
+   simple_mtx_unlock(&dev->bo_mutex);
+}

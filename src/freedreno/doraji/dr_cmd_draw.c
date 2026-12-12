@@ -1487,7 +1487,7 @@ dr_bake_program(struct dr_cmd_buffer *cmd, const struct dr_stage *s)
 
       if (size_dw <= DR_BAKED_PROGRAM_DW) {
          const uint32_t n = fs->baked_count;
-         memcpy((uint8_t *)fs->bo->map + fs->baked_offset +
+         memcpy((uint8_t *)fs->map + fs->baked_offset +
                    n * DR_BAKED_PROGRAM_DW * 4,
                 buf, size_dw * 4);
          fs->baked[n] = (struct dr_baked_program) {
@@ -1522,7 +1522,7 @@ dr_emit_program_baked(struct dr_cmd_buffer *cmd, const struct dr_stage *s)
       dr_cs_emit(cs, CP_SET_DRAW_STATE__0_COUNT(baked->size_dw) |
                      CP_SET_DRAW_STATE__0_LOAD_IMMED |
                      CP_SET_DRAW_STATE__0_GROUP_ID(DR_GROUP_PROGRAM));
-      dr_cs_emit_qw(cs, fs->bo->iova + fs->baked_offset +
+      dr_cs_emit_qw(cs, fs->iova + fs->baked_offset +
                            n * DR_BAKED_PROGRAM_DW * 4);
       return baked->max_loc;
    }

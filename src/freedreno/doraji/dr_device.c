@@ -64,6 +64,7 @@ dr_CreateDevice(VkPhysicalDevice physicalDevice,
    dev->vk.command_buffer_ops = &dr_cmd_buffer_ops;
    dev->vk.shader_ops = &dr_device_shader_ops;
    simple_mtx_init(&dev->bo_mutex, mtx_plain);
+   simple_mtx_init(&dev->shader_mutex, mtx_plain);
    simple_mtx_init(&dev->vsc_mutex, mtx_plain);
    simple_mtx_init(&dev->scratch_mutex, mtx_plain);
    util_dynarray_init(&dev->old_scratch_bos, NULL);
@@ -111,9 +112,11 @@ fail_queue:
 fail_meta:
    dr_device_finish_shaders(dev);
 fail_shaders:
+   dr_bo_destroy(dev, dev->shader_bo);
    dr_bo_destroy(dev, dev->global_bo);
    close(dev->fd);
 fail_open:
+   simple_mtx_destroy(&dev->shader_mutex);
    simple_mtx_destroy(&dev->scratch_mutex);
    simple_mtx_destroy(&dev->vsc_mutex);
    simple_mtx_destroy(&dev->bo_mutex);
@@ -144,6 +147,8 @@ dr_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    util_dynarray_fini(&dev->old_scratch_bos);
    simple_mtx_destroy(&dev->scratch_mutex);
    dr_bo_destroy(dev, dev->global_bo);
+   dr_bo_destroy(dev, dev->shader_bo);
+   simple_mtx_destroy(&dev->shader_mutex);
    dr_bo_cache_finish(dev);
    assert(list_is_empty(&dev->bos));
    simple_mtx_destroy(&dev->vsc_mutex);
