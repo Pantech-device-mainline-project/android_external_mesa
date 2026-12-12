@@ -60,6 +60,7 @@ dr_format_tileable(enum pipe_format format)
 
 DEBUG_GET_ONCE_BOOL_OPTION(noubwc, "DORAJI_NOUBWC", false)
 DEBUG_GET_ONCE_BOOL_OPTION(nolrz, "DORAJI_NOLRZ", false)
+DEBUG_GET_ONCE_BOOL_OPTION(linear, "DORAJI_LINEAR", false)
 
 /* UBWC, see fdl5_layout_image(): colour targets of a level and a layer of
  * 32 bits a texel which only the GPU renders, samples and copies. They are
@@ -119,12 +120,20 @@ dr_image_plane_layout(const struct dr_physical_device *pdev,
 
    if (image->vk.tiling == VK_IMAGE_TILING_OPTIMAL) {
       /* the depth and stencil buffers are tiled: the small parts write
-       * them tiled whatever they are told.  Their colour stays linear,
-       * as gallium has it.
+       * them tiled whatever they are told.  The colour images tiled but
+       * those the shaders store to or read as another format, and those
+       * of others: these the small parts read and write linear only.
        */
+      const bool linear_only =
+         pdev->info->props.small_a5xx &&
+         ((image->vk.usage & VK_IMAGE_USAGE_STORAGE_BIT) ||
+          (image->vk.create_flags & (VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT |
+                                     VK_IMAGE_CREATE_ALIAS_BIT)) ||
+          image->vk.external_handle_types);
       if (zs)
          tile_mode = TILE5_3;
-      else if (!pdev->info->props.small_a5xx && dr_format_tileable(format))
+      else if (dr_format_tileable(format) && !linear_only &&
+               !debug_get_option_linear())
          tile_mode = TILE5_3;
    }
 
