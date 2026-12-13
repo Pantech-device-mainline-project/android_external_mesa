@@ -54,9 +54,11 @@ dr_format_depth_supported(enum pipe_format format)
    case PIPE_FORMAT_Z24X8_UNORM:
    case PIPE_FORMAT_Z24_UNORM_S8_UINT:
    case PIPE_FORMAT_Z32_FLOAT:
+   /* in the separate stencil buffer, without depth (dr_emit_zs()) */
+   case PIPE_FORMAT_S8_UINT:
       return true;
    default:
-      /* TODO: the separate stencil of S8 and Z32_S8X24 */
+      /* TODO: the separate stencil of Z32_S8X24 */
       return false;
    }
 }

@@ -128,6 +128,39 @@ dr_emit_zs(struct dr_cmd_buffer *cmd, bool gmem)
    uint32_t pitch = 0, array_pitch = 0;
    uint64_t iova = 0;
 
+   /* S8 alone: in the separate stencil buffer, which the hardware uses only
+    * of a depth format of 32 bits, of no depth buffer as the depth is never
+    * tested nor written without a depth attachment.  Never in GMEM
+    * (dr_gmem_cpp()).
+    */
+   if (view && view->vk.image->format == VK_FORMAT_S8_UINT) {
+      const struct dr_image *image =
+         container_of(view->vk.image, struct dr_image, vk);
+      const uint32_t level = view->vk.base_mip_level;
+
+      dr_cs_pkt4(cs, REG_A5XX_RB_DEPTH_BUFFER_INFO, 5);
+      dr_cs_emit(cs, A5XX_RB_DEPTH_BUFFER_INFO_DEPTH_FORMAT(DEPTH5_32));
+      dr_cs_emit_qw(cs, 0);
+      dr_cs_emit(cs, 0);
+      dr_cs_emit(cs, 0);
+      dr_cs_reg(cs, REG_A5XX_GRAS_SU_DEPTH_BUFFER_INFO,
+                A5XX_GRAS_SU_DEPTH_BUFFER_INFO_DEPTH_FORMAT(DEPTH5_32));
+      dr_cs_pkt4(cs, REG_A5XX_RB_DEPTH_FLAG_BUFFER_BASE, 3);
+      dr_cs_emit_qw(cs, 0);
+      dr_cs_emit(cs, 0);
+      dr_lrz_emit_buffers(cmd);
+
+      dr_cs_pkt4(cs, REG_A5XX_RB_STENCIL_INFO, 5);
+      dr_cs_emit(cs, A5XX_RB_STENCIL_INFO_SEPARATE_STENCIL);
+      dr_cs_emit_qw(cs, dr_image_iova(image, level,
+                                      view->vk.base_array_layer + r->view));
+      dr_cs_emit(cs, A5XX_RB_STENCIL_PITCH(fdl_pitch(&image->layout[0],
+                                                    level)));
+      dr_cs_emit(cs, A5XX_RB_STENCIL_ARRAY_PITCH(
+                        fdl_layer_stride(&image->layout[0], level)));
+      return;
+   }
+
    if (view) {
       const struct dr_image *image =
          container_of(view->vk.image, struct dr_image, vk);
