@@ -476,6 +476,34 @@ dr_fill_image(struct dr_cmd_buffer *cmd, const struct dr_image *image,
    }
 }
 
+/* The format the samples of a pixel of plane are filled as, one texel of
+ * them all side by side (see fdl5_layout_image()), into texel: value, of
+ * cpp bytes, as many times as there are samples
+ */
+static enum pipe_format
+dr_fill_samples_format(const struct dr_image *image, uint32_t plane,
+                       const void *value, uint32_t cpp, uint32_t texel[4])
+{
+   const uint32_t samples = image->layout[plane].nr_samples;
+
+   memset(texel, 0, 4 * sizeof(*texel));
+   for (uint32_t s = 0; s < samples; s++)
+      memcpy((uint8_t *)texel + s * cpp, value, cpp);
+
+   switch (cpp * samples) {
+   case 1:
+      return PIPE_FORMAT_R8_UINT;
+   case 2:
+      return PIPE_FORMAT_R16_UINT;
+   case 4:
+      return PIPE_FORMAT_R32_UINT;
+   case 8:
+      return PIPE_FORMAT_R32G32_UINT;
+   default:
+      return PIPE_FORMAT_R32G32B32A32_UINT;
+   }
+}
+
 /* What vkCmdClearDepthStencilImage() clears without a draw: the images of
  * the formats it cannot draw to (S8, and Z32F_S8X24 of a plane an aspect),
  * filled; false for the others
@@ -495,22 +523,28 @@ dr_clear_depth_stencil_fill(struct dr_cmd_buffer *cmd, struct dr_image *image,
    const uint32_t depth = fui(value->depth);
    const uint8_t stencil = value->stencil;
 
-   dr_2d_setup(cmd, PIPE_FORMAT_R8_UINT);
+   const uint32_t s_plane =
+      dr_image_aspect_plane(image, VK_IMAGE_ASPECT_STENCIL_BIT);
+   uint32_t depth_texel[4], stencil_texel[4];
+   const enum pipe_format depth_format =
+      dr_fill_samples_format(image, 0, &depth, 4, depth_texel);
+   const enum pipe_format stencil_format =
+      dr_fill_samples_format(image, s_plane, &stencil, 1, stencil_texel);
+
+   dr_2d_setup(cmd, stencil_format);
    for (uint32_t i = 0; i < range_count; i++) {
       const VkImageSubresourceRange *r = &ranges[i];
       const VkImageAspectFlags aspects =
          vk_image_expand_aspect_mask(&image->vk, r->aspectMask);
 
       if (aspects & VK_IMAGE_ASPECT_DEPTH_BIT) {
-         dr_2d_setup(cmd, PIPE_FORMAT_R32_UINT);
-         dr_fill_image(cmd, image, 0, r, PIPE_FORMAT_R32_UINT, &depth,
-                       ROP_COPY);
+         dr_2d_setup(cmd, depth_format);
+         dr_fill_image(cmd, image, 0, r, depth_format, depth_texel, ROP_COPY);
       }
       if (aspects & VK_IMAGE_ASPECT_STENCIL_BIT) {
-         dr_2d_setup(cmd, PIPE_FORMAT_R8_UINT);
-         dr_fill_image(cmd, image,
-                       dr_image_aspect_plane(image, VK_IMAGE_ASPECT_STENCIL_BIT),
-                       r, PIPE_FORMAT_R8_UINT, &stencil, ROP_COPY);
+         dr_2d_setup(cmd, stencil_format);
+         dr_fill_image(cmd, image, s_plane, r, stencil_format, stencil_texel,
+                       ROP_COPY);
       }
    }
    dr_2d_end(cmd);
