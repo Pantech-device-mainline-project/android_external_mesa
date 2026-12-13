@@ -824,7 +824,9 @@ dr_CmdCopyImage2(VkCommandBuffer commandBuffer,
       const uint32_t samples = src->layout[sp].nr_samples;
       if (samples > 1) {
          const uint32_t bytes = util_format_get_blocksize(format) * samples;
-         format = bytes == 8    ? PIPE_FORMAT_R32G32_UINT
+         format = bytes == 2    ? PIPE_FORMAT_R16_UINT
+                  : bytes == 4  ? PIPE_FORMAT_R32_UINT
+                  : bytes == 8  ? PIPE_FORMAT_R32G32_UINT
                   : bytes == 16 ? PIPE_FORMAT_R32G32B32A32_UINT
                                 : PIPE_FORMAT_NONE;
          if (format == PIPE_FORMAT_NONE) {
