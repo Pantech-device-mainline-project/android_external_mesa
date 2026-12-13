@@ -192,6 +192,12 @@ struct dr_cmd_buffer {
    struct dr_cs rp_cs;
    struct util_dynarray rp_ibs;
 
+   /* Of a secondary within a render pass: where in cs it has barriers
+    * (struct dr_cs_mark), at which the primary executing it copies back what
+    * was drawn into the copies of its attachments (see dr_feedback.c)
+    */
+   struct util_dynarray rp_barriers;
+
    struct dr_cmd_upload upload;
 
    struct dr_cmd_state state;

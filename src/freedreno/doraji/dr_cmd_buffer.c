@@ -84,6 +84,7 @@ dr_cmd_buffer_create(struct vk_command_pool *pool, VkCommandBufferLevel level,
    dr_cs_init(&cmd->cs, dev, "command buffer");
    dr_cs_init(&cmd->rp_cs, dev, "render pass");
    util_dynarray_init(&cmd->rp_ibs, NULL);
+   util_dynarray_init(&cmd->rp_barriers, NULL);
    util_dynarray_init(&cmd->upload.bos, NULL);
    util_dynarray_init(&cmd->push_sets, NULL);
 
@@ -107,6 +108,7 @@ dr_cmd_buffer_reset(struct vk_command_buffer *vk_cmd,
    dr_cs_reset(&cmd->cs);
    dr_cs_reset(&cmd->rp_cs);
    util_dynarray_clear(&cmd->rp_ibs);
+   util_dynarray_clear(&cmd->rp_barriers);
    dr_cmd_upload_reset(cmd);
    dr_cmd_push_sets_reset(cmd);
 }
@@ -124,6 +126,7 @@ dr_cmd_buffer_destroy(struct vk_command_buffer *vk_cmd)
    dr_cs_finish(&cmd->cs);
    dr_cs_finish(&cmd->rp_cs);
    util_dynarray_fini(&cmd->rp_ibs);
+   util_dynarray_fini(&cmd->rp_barriers);
    dr_cmd_upload_reset(cmd);
    util_dynarray_fini(&cmd->upload.bos);
    dr_cmd_push_sets_reset(cmd);
@@ -194,6 +197,22 @@ dr_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
    /* what was drawn into the copies is to be read, see dr_feedback.c */
    if (cmd->state.render.active && cmd->state.fb.mask)
       cmd->state.fb.barrier = true;
+
+   /* in a secondary, by the primary, which knows of the copies */
+   if (cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
+       cmd->state.render.inherited) {
+      const uint32_t chunks =
+         util_dynarray_num_elements(&cmd->cs.chunks, struct dr_cs_chunk);
+      if (chunks) {
+         const struct dr_cs_chunk *chunk =
+            util_dynarray_last_ptr(&cmd->cs.chunks, struct dr_cs_chunk);
+         const struct dr_cs_mark mark = {
+            .chunk = chunks - 1,
+            .dw = cmd->cs.cur - (uint32_t *)chunk->bo->map,
+         };
+         util_dynarray_append(&cmd->rp_barriers, mark);
+      }
+   }
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -231,10 +250,31 @@ dr_CmdExecuteCommands(VkCommandBuffer commandBuffer,
             dr_cs_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
          }
 
+         /* in parts between its barriers, at which what was drawn into
+          * the copies is copied back, for the draws after to read
+          */
+         const struct dr_cs_mark *mark =
+            util_dynarray_begin(&secondary->rp_barriers);
+         const struct dr_cs_mark *marks_end =
+            util_dynarray_end(&secondary->rp_barriers);
+         uint32_t c = 0;
          util_dynarray_foreach(&secondary->cs.chunks, struct dr_cs_chunk,
                                chunk) {
-            if (chunk->used_dw)
-               dr_cmd_call_ib(cmd, chunk->bo->iova, chunk->used_dw);
+            uint32_t start = 0;
+            for (; mark < marks_end && mark->chunk == c; mark++) {
+               if (mark->dw > start)
+                  dr_cmd_call_ib(cmd, chunk->bo->iova + start * 4,
+                                 mark->dw - start);
+               start = mark->dw;
+               if (cmd->state.render.active && cmd->state.fb.mask) {
+                  cmd->state.fb.barrier = true;
+                  dr_feedback_begin(cmd);
+               }
+            }
+            if (chunk->used_dw > start)
+               dr_cmd_call_ib(cmd, chunk->bo->iova + start * 4,
+                              chunk->used_dw - start);
+            c++;
          }
       }
    }

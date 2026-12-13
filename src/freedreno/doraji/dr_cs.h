@@ -24,6 +24,12 @@ struct dr_cs_chunk {
    uint32_t size_dw;
 };
 
+/* A place in a command stream: a chunk, and a dword in it */
+struct dr_cs_mark {
+   uint32_t chunk;
+   uint32_t dw;
+};
+
 /* A part of a command stream, which another calls as an IB */
 struct dr_cs_ib {
    uint64_t iova;
