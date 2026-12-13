@@ -1244,6 +1244,12 @@ dr_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *fs)
 
    if (dual_src && nr)
       nr = MAX2(nr, 2);
+   /* the coverage of the alpha of the output of location 0, which needs it
+    * out of the shader even without an attachment to draw to
+    */
+   if (dyn->ms.alpha_to_coverage_enable &&
+       !dyn->rs.rasterizer_discard_enable)
+      nr = MAX2(nr, 1);
 
    for (uint32_t i = 0; i < DR_MAX_RTS; i++) {
       const struct vk_color_blend_attachment_state *att =
