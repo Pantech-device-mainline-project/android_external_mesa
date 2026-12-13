@@ -73,9 +73,13 @@ dr_feedback_copy(struct dr_cmd_buffer *cmd, uint32_t mask, bool back)
 {
    const struct dr_render_state *r = &cmd->state.render;
 
-   /* what was drawn is to be read as textures */
+   /* what was drawn is to be read as textures; the depth and stencil out of
+    * CCU too, which binding the targets again drops
+    * (dr_emit_render_targets())
+    */
    dr_emit_flushes(&cmd->cs, cmd->cs.dev,
-                   DR_FLUSH_CCU_COLOR | DR_FLUSH_CACHE | DR_WAIT_FOR_IDLE);
+                   DR_FLUSH_CCU_COLOR | DR_FLUSH_CCU_DEPTH | DR_FLUSH_CACHE |
+                      DR_WAIT_FOR_IDLE);
    u_foreach_bit (i, mask) {
       dr_blit_feedback(cmd, r->color[i], cmd->state.fb.iova[i],
                        cmd->state.fb.pitch[i], back);
