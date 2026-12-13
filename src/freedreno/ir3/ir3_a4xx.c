@@ -256,6 +256,22 @@ get_image_offset(struct ir3_context *ctx, const nir_intrinsic_instr *instr,
       return offset;
 }
 
+/* The dimension of a typed access of an image: a5xx checks the texel of a
+ * buffer as 1D against the WIDTH of 16 bits alone, under which one of 65536
+ * elements, the least maxTexelBufferElements of Vulkan, has none; as the
+ * buffers (4, as resinfo has them, see emit_intrinsic_image_size()) against
+ * the WIDTH and the HEIGHT, the 32 bits of its size.
+ */
+static unsigned
+image_access_d(struct ir3_context *ctx, nir_intrinsic_instr *intr,
+               unsigned ncoords)
+{
+   if (ctx->compiler->gen == 5 &&
+       nir_intrinsic_image_dim(intr) == GLSL_SAMPLER_DIM_BUF)
+      return 4;
+   return ncoords;
+}
+
 /* src[] = { deref, coord, sample_index }. const_index[] = {} */
 static void
 emit_intrinsic_load_image(struct ir3_context *ctx, nir_intrinsic_instr *intr,
@@ -302,7 +318,7 @@ emit_intrinsic_load_image(struct ir3_context *ctx, nir_intrinsic_instr *intr,
    if (ctx->compiler->gen == 5)
       ldib->dsts[0]->wrmask = MASK(4);
    ldib->cat6.iim_val = ncomp;
-   ldib->cat6.d = ncoords;
+   ldib->cat6.d = image_access_d(ctx, intr, ncoords);
    ldib->cat6.type = ir3_get_type_for_image_intrinsic(intr);
    ldib->cat6.typed = true;
    ldib->barrier_class = IR3_BARRIER_IMAGE_R;
@@ -339,7 +355,7 @@ emit_intrinsic_store_image(struct ir3_context *ctx, nir_intrinsic_instr *intr)
    stib = ir3_STIB(b, ibo, 0, ir3_create_collect(b, value, ncomp), 0,
                    ir3_create_collect(b, coords, ncoords), 0, offset, 0);
    stib->cat6.iim_val = ncomp;
-   stib->cat6.d = ncoords;
+   stib->cat6.d = image_access_d(ctx, intr, ncoords);
    stib->cat6.type = ir3_get_type_for_image_intrinsic(intr);
    stib->cat6.typed = true;
    stib->barrier_class = IR3_BARRIER_IMAGE_W;
@@ -372,7 +388,7 @@ emit_intrinsic_atomic_image(struct ir3_context *ctx, nir_intrinsic_instr *intr)
 
    atomic = emit_atomic(b, op, image, src0, src1, src2);
    atomic->cat6.iim_val = 1;
-   atomic->cat6.d = ncoords;
+   atomic->cat6.d = image_access_d(ctx, intr, ncoords);
    atomic->cat6.type = ir3_get_type_for_image_intrinsic(intr);
    atomic->cat6.typed = ctx->compiler->gen == 5;
    atomic->barrier_class = IR3_BARRIER_IMAGE_W;
