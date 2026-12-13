@@ -1061,7 +1061,13 @@ dr_emit_rasterizer(struct dr_cmd_buffer *cmd,
                                                                  : 1.0f));
    dr_cs_emit(cs, A5XX_GRAS_SU_POINT_SIZE(1.0f));
 
-   const float units = dyn->rs.depth_bias.constant_factor;
+   /* of D16 the hardware wraps a bias of a depth of more than 1 (2 is
+    * none): one of 1 is all of the range, and more, clamped, the same
+    * (dEQP-VK.draw.*.depth_clamp.d16_unorm_depth_bias_clamp_input_positive)
+    */
+   float units = dyn->rs.depth_bias.constant_factor;
+   if (cmd->state.render.depth_format == VK_FORMAT_D16_UNORM)
+      units = CLAMP(units, -65536.0f, 65536.0f);
 
    dr_cs_pkt4(cs, REG_A5XX_GRAS_SU_POLY_OFFSET_SCALE, 3);
    dr_cs_emit(cs, A5XX_GRAS_SU_POLY_OFFSET_SCALE(dyn->rs.depth_bias.slope_factor));
