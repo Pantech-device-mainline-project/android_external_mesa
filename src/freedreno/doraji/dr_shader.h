@@ -27,7 +27,7 @@ enum dr_slot_kind {
    DR_SLOT_KINDS,
 };
 
-#define DR_MAX_SETS     4
+#define DR_MAX_SETS     7
 /* the sampled images and the input attachments of a stage, which share the
  * textures (cat5 numbers 128 of them, the samplers 16)
  */
@@ -36,7 +36,7 @@ enum dr_slot_kind {
 /* the uniform buffers of a stage, and its inline uniform blocks */
 #define DR_MAX_INLINE_UBOS 4
 #define DR_MAX_INLINE_UBO_SIZE 256
-#define DR_MAX_UBOS     (12 + DR_MAX_INLINE_UBOS)
+#define DR_MAX_UBOS     (15 + DR_MAX_INLINE_UBOS)
 #define DR_MAX_SSBOS    8
 #define DR_MAX_IMAGES   8
 

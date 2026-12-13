@@ -23,8 +23,11 @@
 
 #include "dr_entrypoints.h"
 
-/* the queues of the one family */
-#define DR_MAX_QUEUES 2
+/* the queues of the graphics family, and of all: the one of the family of
+ * dispatches and transfers besides
+ */
+#define DR_GRAPHICS_QUEUES 2
+#define DR_MAX_QUEUES (DR_GRAPHICS_QUEUES + 1)
 
 /* the BOs kept of the command buffers, and the largest of them */
 #define DR_BO_CACHE_SIZE 64

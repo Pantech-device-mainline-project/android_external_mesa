@@ -90,7 +90,7 @@ dr_CreateDevice(VkPhysicalDevice physicalDevice,
    if (result != VK_SUCCESS)
       goto fail_meta;
 
-   /* one queue family, whose queue count the runtime checked */
+   /* the queues of the families, whose counts the runtime checked */
    for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; i++) {
       const VkDeviceQueueCreateInfo *info = &pCreateInfo->pQueueCreateInfos[i];
 

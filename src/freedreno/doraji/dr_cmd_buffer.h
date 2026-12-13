@@ -33,7 +33,7 @@ struct dr_descriptor_state {
    uint32_t dynamic_offsets[DR_MAX_SETS][DR_MAX_DYNAMIC];
 };
 
-#define DR_MAX_PUSH_CONSTANTS_SIZE 128
+#define DR_MAX_PUSH_CONSTANTS_SIZE 256
 #define DR_MAX_RTS 8
 #define DR_MAX_VBS 32
 

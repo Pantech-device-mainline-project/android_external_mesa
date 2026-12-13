@@ -30,6 +30,7 @@
 #include "dr_drm.h"
 #include "dr_entrypoints.h"
 #include "dr_instance.h"
+#include "dr_cmd_buffer.h"
 #include "dr_shader.h"
 
 /* The counter of CP_ALWAYS_ON_COUNTER: 19.2 MHz */
@@ -301,6 +302,7 @@ dr_get_features(const struct dr_physical_device *pdev,
 
       /* Vulkan 1.4 */
       .shaderSubgroupRotate = true,
+      .shaderRelaxedExtendedInstruction = true,
       .shaderSubgroupRotateClustered = true,
       .shaderFloatControls2 = true,
       .shaderExpectAssume = true,
@@ -375,25 +377,28 @@ dr_get_properties(const struct dr_physical_device *pdev,
       .maxTexelBufferElements = 1 << 16,
       .maxUniformBufferRange = 1 << 16,
       .maxStorageBufferRange = 1 << 27,
-      .maxPushConstantsSize = 128,
+      .maxPushConstantsSize = DR_MAX_PUSH_CONSTANTS_SIZE,
       .maxMemoryAllocationCount = UINT32_MAX,
       .maxSamplerAllocationCount = 64 * 1024,
       .bufferImageGranularity = 64, /* a cache line */
-      .maxBoundDescriptorSets = 4,
+      .maxBoundDescriptorSets = DR_MAX_SETS,
       .maxPerStageDescriptorSamplers = 16,
-      .maxPerStageDescriptorUniformBuffers = 12,
+      .maxPerStageDescriptorUniformBuffers = DR_MAX_UBOS - DR_MAX_INLINE_UBOS,
       .maxPerStageDescriptorStorageBuffers = 4,
       .maxPerStageDescriptorSampledImages = 16,
       .maxPerStageDescriptorStorageImages = 4,
       .maxPerStageDescriptorInputAttachments = 4,
-      .maxPerStageResources = 128,
+      /* as the Vulkan 1.4 minimums of a pipeline layout: a shader uses
+       * fewer than these of a stage (as the turnip of a5xx)
+       */
+      .maxPerStageResources = 200,
       .maxDescriptorSetSamplers = 96,
-      .maxDescriptorSetUniformBuffers = 72,
+      .maxDescriptorSetUniformBuffers = 90,
       .maxDescriptorSetUniformBuffersDynamic = 8,
-      .maxDescriptorSetStorageBuffers = 24,
+      .maxDescriptorSetStorageBuffers = 96,
       .maxDescriptorSetStorageBuffersDynamic = 4,
       .maxDescriptorSetSampledImages = 96,
-      .maxDescriptorSetStorageImages = 24,
+      .maxDescriptorSetStorageImages = 144,
       .maxDescriptorSetInputAttachments = 4,
       .maxVertexInputAttributes = 32,
       .maxVertexInputBindings = 32,
@@ -584,7 +589,11 @@ dr_get_properties(const struct dr_physical_device *pdev,
 
       /* VK_KHR_driver_properties */
       .driverID = VK_DRIVER_ID_MESA_DORAJI,
-      .conformanceVersion = { 0, 0, 0, 0 },
+      /* the version of the conformance tests it is run with, not one it was
+       * submitted with: a known one, of no older a version than the API
+       * (dEQP-VK.api.driver_properties.conformance_version)
+       */
+      .conformanceVersion = { 1, 4, 7, 1 },
    };
 
    snprintf(props->deviceName, sizeof(props->deviceName), "%s", pdev->name);
@@ -818,19 +827,27 @@ dr_GetPhysicalDeviceQueueFamilyProperties2(
    VK_OUTARRAY_MAKE_TYPED(VkQueueFamilyProperties2, out,
                           pQueueFamilyProperties, pQueueFamilyPropertyCount);
 
-   vk_outarray_append_typed(VkQueueFamilyProperties2, &out, p) {
-      p->queueFamilyProperties = (VkQueueFamilyProperties) {
-         .queueFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT |
-                       VK_QUEUE_TRANSFER_BIT,
-         .queueCount = DR_MAX_QUEUES,
-         .timestampValidBits = 48,
-         .minImageTransferGranularity = { 1, 1, 1 },
-      };
+   /* the second, of dispatches and transfers, which Vulkan 1.4 asks for
+    * without hostImageCopy: of the one ring as well (as the turnip of a5xx)
+    */
+   static const VkQueueFlags flags[] = {
+      VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT,
+      VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT,
+   };
+   for (uint32_t i = 0; i < ARRAY_SIZE(flags); i++) {
+      vk_outarray_append_typed(VkQueueFamilyProperties2, &out, p) {
+         p->queueFamilyProperties = (VkQueueFamilyProperties) {
+            .queueFlags = flags[i],
+            .queueCount = i == 0 ? DR_GRAPHICS_QUEUES : 1,
+            .timestampValidBits = 48,
+            .minImageTransferGranularity = { 1, 1, 1 },
+         };
 
-      VkQueueFamilyGlobalPriorityPropertiesKHR *prio =
-         vk_find_struct(p->pNext, QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES_KHR);
-      if (prio)
-         dr_physical_device_get_global_priorities(pdev, prio);
+         VkQueueFamilyGlobalPriorityPropertiesKHR *prio = vk_find_struct(
+            p->pNext, QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES_KHR);
+         if (prio)
+            dr_physical_device_get_global_priorities(pdev, prio);
+      }
    }
 }
 
