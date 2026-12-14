@@ -49,7 +49,7 @@ dr_api_version(unsigned chip)
 {
    switch (chip) {
    case 3:
-      break;
+      return VK_MAKE_API_VERSION(0, 1, 1, VK_HEADER_VERSION);
    case 4:
       break;
    case 5:

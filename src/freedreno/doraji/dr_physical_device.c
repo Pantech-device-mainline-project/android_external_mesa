@@ -36,10 +36,53 @@
 /* The counter of CP_ALWAYS_ON_COUNTER: 19.2 MHz */
 #define DR_ALWAYS_ON_FREQUENCY 19200000
 
+/* Adreno 3xx: Vulkan 1.1, the extensions promoted to it and the ones of the
+ * window systems
+ */
+static void
+dr_a3xx_get_device_extensions(const struct dr_physical_device *pdev,
+                              struct vk_device_extension_table *ext)
+{
+   *ext = (struct vk_device_extension_table) {
+      .KHR_bind_memory2 = true,
+      .KHR_dedicated_allocation = true,
+      .KHR_descriptor_update_template = true,
+      .KHR_device_group = true,
+      .KHR_driver_properties = true,
+      .KHR_get_memory_requirements2 = true,
+      .KHR_maintenance1 = true,
+      .KHR_maintenance2 = true,
+      .KHR_maintenance3 = true,
+      .KHR_multiview = true,
+      .KHR_relaxed_block_layout = true,
+      .KHR_shader_draw_parameters = true,
+      .KHR_storage_buffer_storage_class = true,
+      .KHR_variable_pointers = true,
+
+      .KHR_external_memory = true,
+      .KHR_external_memory_fd = true,
+      .EXT_external_memory_dma_buf = true,
+      .KHR_external_semaphore = true,
+      .KHR_external_semaphore_fd = true,
+      .KHR_external_fence = true,
+      .KHR_external_fence_fd = true,
+      .EXT_queue_family_foreign = true,
+      .EXT_physical_device_drm = true,
+#if DETECT_OS_ANDROID
+      .ANDROID_native_buffer = vk_android_get_ugralloc() != NULL,
+#endif
+   };
+}
+
 static void
 dr_get_device_extensions(const struct dr_physical_device *pdev,
                          struct vk_device_extension_table *ext)
 {
+   if (pdev->info->chip == 3) {
+      dr_a3xx_get_device_extensions(pdev, ext);
+      return;
+   }
+
    *ext = (struct vk_device_extension_table) {
       /* what apps such as DevCheck read the driver from */
       /* promoted to 1.1 and 1.2 */
@@ -188,10 +231,31 @@ dr_formats_sampled(VkFormat first, VkFormat last)
    return true;
 }
 
+/* Adreno 3xx: the features Vulkan 1.1 requires; more as the backend does them */
+static void
+dr_a3xx_get_features(const struct dr_physical_device *pdev,
+                     struct vk_features *features)
+{
+   *features = (struct vk_features) {
+      .robustBufferAccess = true,
+      .fullDrawIndexUint32 = true,
+      .independentBlend = true,
+
+      /* Vulkan 1.1: of multiview, the draws repeated for each view */
+      .multiview = true,
+      .shaderDrawParameters = true,
+   };
+}
+
 static void
 dr_get_features(const struct dr_physical_device *pdev,
                 struct vk_features *features)
 {
+   if (pdev->info->chip == 3) {
+      dr_a3xx_get_features(pdev, features);
+      return;
+   }
+
    *features = (struct vk_features) {
       .robustBufferAccess = true,
       .fullDrawIndexUint32 = true,
@@ -612,6 +676,39 @@ dr_get_properties(const struct dr_physical_device *pdev,
           vk_shaderModuleIdentifierAlgorithmUUID, VK_UUID_SIZE);
 }
 
+/* the limits of Adreno 3xx (gallium fd3), as far as Vulkan 1.1 allows */
+static void
+dr_a3xx_limit_properties(struct vk_properties *props)
+{
+   props->maxImageDimension1D = 1 << 13;
+   props->maxImageDimension2D = 1 << 13;
+   props->maxImageDimension3D = 1 << 10;
+   props->maxImageDimensionCube = 1 << 13;
+   props->maxImageArrayLayers = 256;
+   props->maxColorAttachments = 4;
+   props->maxFragmentOutputAttachments = 4;
+   props->maxFragmentDualSrcAttachments = 0;
+   props->maxFragmentCombinedOutputResources = 4 + 4 + 4;
+   /* 16 varyings */
+   props->maxVertexOutputComponents = 64;
+   props->maxFragmentInputComponents = 64;
+   props->maxVertexInputAttributes = 16;
+   props->maxVertexInputBindings = 16;
+   props->maxClipDistances = 0;
+   props->maxCullDistances = 0;
+   props->maxCombinedClipAndCullDistances = 0;
+   props->framebufferColorSampleCounts =
+   props->framebufferDepthSampleCounts =
+   props->framebufferStencilSampleCounts =
+   props->framebufferNoAttachmentsSampleCounts =
+   props->sampledImageColorSampleCounts =
+   props->sampledImageDepthSampleCounts =
+   props->sampledImageStencilSampleCounts =
+      VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
+   props->sampledImageIntegerSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+   props->storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+}
+
 static VkResult
 dr_physical_device_init_kernel(struct dr_physical_device *pdev)
 {
@@ -629,8 +726,10 @@ dr_physical_device_init_kernel(struct dr_physical_device *pdev)
    pdev->dev_id.chip_id = val;
 
    pdev->info = fd_dev_info_raw(&pdev->dev_id);
-   /* doraji is for Adreno 5xx: turnip has the others */
-   if (!pdev->info || pdev->info->chip != 5)
+   /* doraji is for Adreno 3xx to 5xx (turnip has the later ones), the
+    * generations it has a version of the API for
+    */
+   if (!pdev->info || !dr_api_version(pdev->info->chip))
       return VK_ERROR_INCOMPATIBLE_DRIVER;
 
    if (dr_drm_get_param(pdev->fd, MSM_PARAM_GMEM_SIZE, &val))
@@ -758,6 +857,8 @@ dr_physical_device_try_create(struct vk_instance *vk_instance,
    dr_get_device_extensions(pdev, &extensions);
    dr_get_features(pdev, &features);
    dr_get_properties(pdev, &properties);
+   if (pdev->info->chip == 3)
+      dr_a3xx_limit_properties(&properties);
 
    struct vk_physical_device_dispatch_table dispatch_table;
    vk_physical_device_dispatch_table_from_entrypoints(
