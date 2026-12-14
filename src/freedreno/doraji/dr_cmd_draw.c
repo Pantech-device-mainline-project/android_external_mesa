@@ -284,7 +284,7 @@ dr_emit_render_targets(struct dr_cmd_buffer *cmd)
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdBeginRendering(VkCommandBuffer commandBuffer,
+dr_a5xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
                      const VkRenderingInfo *pRenderingInfo)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -434,7 +434,7 @@ dr_cmd_inherit_rendering(struct dr_cmd_buffer *cmd,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdEndRendering2EXT(VkCommandBuffer commandBuffer,
+dr_a5xx_CmdEndRendering2EXT(VkCommandBuffer commandBuffer,
                        const VkRenderingEndInfoEXT *pRenderingEndInfo)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -1851,7 +1851,7 @@ dr_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount,
+dr_a5xx_CmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount,
            uint32_t instanceCount, uint32_t firstVertex,
            uint32_t firstInstance)
 {
@@ -1862,7 +1862,7 @@ dr_CmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdDrawIndexed(VkCommandBuffer commandBuffer, uint32_t indexCount,
+dr_a5xx_CmdDrawIndexed(VkCommandBuffer commandBuffer, uint32_t indexCount,
                   uint32_t instanceCount, uint32_t firstIndex,
                   int32_t vertexOffset, uint32_t firstInstance)
 {
@@ -1873,7 +1873,7 @@ dr_CmdDrawIndexed(VkCommandBuffer commandBuffer, uint32_t indexCount,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdDrawMultiEXT(VkCommandBuffer commandBuffer, uint32_t drawCount,
+dr_a5xx_CmdDrawMultiEXT(VkCommandBuffer commandBuffer, uint32_t drawCount,
                    const VkMultiDrawInfoEXT *pVertexInfo,
                    uint32_t instanceCount, uint32_t firstInstance,
                    uint32_t stride)
@@ -1889,7 +1889,7 @@ dr_CmdDrawMultiEXT(VkCommandBuffer commandBuffer, uint32_t drawCount,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdDrawMultiIndexedEXT(VkCommandBuffer commandBuffer, uint32_t drawCount,
+dr_a5xx_CmdDrawMultiIndexedEXT(VkCommandBuffer commandBuffer, uint32_t drawCount,
                           const VkMultiDrawIndexedInfoEXT *pIndexInfo,
                           uint32_t instanceCount, uint32_t firstInstance,
                           uint32_t stride, const int32_t *pVertexOffset)
@@ -1989,7 +1989,7 @@ dr_draw_indirect(struct dr_cmd_buffer *cmd, bool indexed, uint64_t first_iova,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdDrawIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer,
+dr_a5xx_CmdDrawIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer,
                    VkDeviceSize offset, uint32_t drawCount, uint32_t stride)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -1999,7 +1999,7 @@ dr_CmdDrawIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer,
+dr_a5xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer,
                           VkDeviceSize offset, uint32_t drawCount,
                           uint32_t stride)
 {
@@ -2010,7 +2010,7 @@ dr_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer, uint32_t firstBinding,
+dr_a5xx_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer, uint32_t firstBinding,
                          uint32_t bindingCount, const VkBuffer *pBuffers,
                          const VkDeviceSize *pOffsets,
                          const VkDeviceSize *pSizes,
@@ -2042,7 +2042,7 @@ dr_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer, uint32_t firstBinding,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdBindIndexBuffer2(VkCommandBuffer commandBuffer, VkBuffer _buffer,
+dr_a5xx_CmdBindIndexBuffer2(VkCommandBuffer commandBuffer, VkBuffer _buffer,
                        VkDeviceSize offset, VkDeviceSize size,
                        VkIndexType indexType)
 {

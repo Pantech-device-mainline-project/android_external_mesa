@@ -178,7 +178,7 @@ dr_mem_write64(struct dr_cs *cs, uint64_t iova, uint64_t value)
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
+dr_a5xx_CmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
                      uint32_t firstQuery, uint32_t queryCount)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -210,7 +210,7 @@ dr_emit_sample_count(struct dr_cmd_buffer *cmd, uint64_t iova)
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
+dr_a5xx_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
                            uint32_t query, VkQueryControlFlags flags,
                            uint32_t index)
 {
@@ -297,7 +297,7 @@ dr_query_end_views(struct dr_cmd_buffer *cmd, struct dr_query_pool *pool,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
+dr_a5xx_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
                          uint32_t query, uint32_t index)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -336,7 +336,7 @@ dr_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+dr_a5xx_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
                       VkPipelineStageFlags2 stage, VkQueryPool queryPool,
                       uint32_t query)
 {
@@ -385,7 +385,7 @@ dr_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
+dr_a5xx_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
                            uint32_t firstQuery, uint32_t queryCount,
                            VkBuffer dstBuffer, VkDeviceSize dstOffset,
                            VkDeviceSize stride, VkQueryResultFlags flags)
@@ -545,7 +545,7 @@ dr_write_event(struct dr_cmd_buffer *cmd, struct dr_event *event,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdSetEvent2(VkCommandBuffer commandBuffer, VkEvent _event,
+dr_a5xx_CmdSetEvent2(VkCommandBuffer commandBuffer, VkEvent _event,
                 const VkDependencyInfo *pDependencyInfo)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -555,7 +555,7 @@ dr_CmdSetEvent2(VkCommandBuffer commandBuffer, VkEvent _event,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdResetEvent2(VkCommandBuffer commandBuffer, VkEvent _event,
+dr_a5xx_CmdResetEvent2(VkCommandBuffer commandBuffer, VkEvent _event,
                   VkPipelineStageFlags2 stageMask)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -565,7 +565,7 @@ dr_CmdResetEvent2(VkCommandBuffer commandBuffer, VkEvent _event,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdWaitEvents2(VkCommandBuffer commandBuffer, uint32_t eventCount,
+dr_a5xx_CmdWaitEvents2(VkCommandBuffer commandBuffer, uint32_t eventCount,
                   const VkEvent *pEvents,
                   const VkDependencyInfo *pDependencyInfos)
 {
@@ -589,7 +589,7 @@ dr_CmdWaitEvents2(VkCommandBuffer commandBuffer, uint32_t eventCount,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdWriteBufferMarker2AMD(VkCommandBuffer commandBuffer,
+dr_a5xx_CmdWriteBufferMarker2AMD(VkCommandBuffer commandBuffer,
                             VkPipelineStageFlags2 stage, VkBuffer dstBuffer,
                             VkDeviceSize dstOffset, uint32_t marker)
 {

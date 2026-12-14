@@ -43,7 +43,7 @@ dr_bind_sets(struct dr_cmd_buffer *cmd, struct dr_descriptor_state *ds,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdBindDescriptorSets2(VkCommandBuffer commandBuffer,
+dr_a5xx_CmdBindDescriptorSets2(VkCommandBuffer commandBuffer,
                           const VkBindDescriptorSetsInfo *info)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -114,7 +114,7 @@ dr_push_descriptors(struct dr_cmd_buffer *cmd, VkShaderStageFlags stages,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdPushDescriptorSet2(VkCommandBuffer commandBuffer,
+dr_a5xx_CmdPushDescriptorSet2(VkCommandBuffer commandBuffer,
                          const VkPushDescriptorSetInfo *info)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -125,7 +125,7 @@ dr_CmdPushDescriptorSet2(VkCommandBuffer commandBuffer,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdPushDescriptorSetWithTemplate2(
+dr_a5xx_CmdPushDescriptorSetWithTemplate2(
    VkCommandBuffer commandBuffer,
    const VkPushDescriptorSetWithTemplateInfo *info)
 {
@@ -141,7 +141,7 @@ dr_CmdPushDescriptorSetWithTemplate2(
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdPushConstants2(VkCommandBuffer commandBuffer,
+dr_a5xx_CmdPushConstants2(VkCommandBuffer commandBuffer,
                      const VkPushConstantsInfo *info)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);

@@ -142,7 +142,7 @@ const struct vk_command_buffer_ops dr_cmd_buffer_ops = {
 };
 
 VKAPI_ATTR VkResult VKAPI_CALL
-dr_BeginCommandBuffer(VkCommandBuffer commandBuffer,
+dr_a5xx_BeginCommandBuffer(VkCommandBuffer commandBuffer,
                       const VkCommandBufferBeginInfo *pBeginInfo)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -168,7 +168,7 @@ dr_BeginCommandBuffer(VkCommandBuffer commandBuffer,
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
-dr_EndCommandBuffer(VkCommandBuffer commandBuffer)
+dr_a5xx_EndCommandBuffer(VkCommandBuffer commandBuffer)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
 
@@ -187,7 +187,7 @@ dr_EndCommandBuffer(VkCommandBuffer commandBuffer)
 
 /* TODO: the stages and the accesses, for less than all of the caches */
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
+dr_a5xx_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
                        const VkDependencyInfo *pDependencyInfo)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -216,7 +216,7 @@ dr_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+dr_a5xx_CmdExecuteCommands(VkCommandBuffer commandBuffer,
                       uint32_t commandBufferCount,
                       const VkCommandBuffer *pCmdBuffers)
 {

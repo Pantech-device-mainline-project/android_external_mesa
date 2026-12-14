@@ -43,15 +43,36 @@ dr_CreateDevice(VkPhysicalDevice physicalDevice,
    VK_FROM_HANDLE(dr_physical_device, pdev, physicalDevice);
    VkResult result;
 
+   /* the commands of Adreno 3xx and 4xx are not written yet */
+   if (pdev->info->chip != 5)
+      return vk_errorf(pdev, VK_ERROR_INITIALIZATION_FAILED,
+                       "no commands for Adreno %uxx yet", pdev->info->chip);
+
    struct dr_device *dev =
       vk_zalloc2(&pdev->vk.instance->alloc, pAllocator, sizeof(*dev), 8,
                  VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
    if (!dev)
       return vk_error(pdev, VK_ERROR_OUT_OF_HOST_MEMORY);
 
+   /* the commands of the generation, then the common entrypoints */
+   const struct vk_device_entrypoint_table *gen_entrypoints;
+   switch (pdev->info->chip) {
+   case 3:
+      gen_entrypoints = &dr_a3xx_device_entrypoints;
+      break;
+   case 4:
+      gen_entrypoints = &dr_a4xx_device_entrypoints;
+      break;
+   default:
+      gen_entrypoints = &dr_a5xx_device_entrypoints;
+      break;
+   }
+
    struct vk_device_dispatch_table dispatch_table;
    vk_device_dispatch_table_from_entrypoints(
-      &dispatch_table, &dr_device_entrypoints, true);
+      &dispatch_table, gen_entrypoints, true);
+   vk_device_dispatch_table_from_entrypoints(
+      &dispatch_table, &dr_device_entrypoints, false);
 
    result = vk_device_init(&dev->vk, &pdev->vk, &dispatch_table, pCreateInfo,
                            pAllocator);

@@ -313,7 +313,7 @@ dr_2d_copy_bytes(struct dr_cmd_buffer *cmd, uint64_t dst_va, uint64_t src_va,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
+dr_a5xx_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
                   const VkCopyBufferInfo2 *pCopyBufferInfo)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -351,7 +351,7 @@ dr_mem_write(struct dr_cs *cs, uint64_t va, const uint32_t *data,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
+dr_a5xx_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
                    VkDeviceSize dstOffset, VkDeviceSize dataSize,
                    const void *pData)
 {
@@ -365,7 +365,7 @@ dr_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
  * as much each time
  */
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
+dr_a5xx_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
                  VkDeviceSize dstOffset, VkDeviceSize fillSize, uint32_t data)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -762,7 +762,7 @@ dr_copy_buffer_image(struct dr_cmd_buffer *cmd, struct dr_buffer *buffer,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
+dr_a5xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
                          const VkCopyBufferToImageInfo2 *pInfo)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -774,7 +774,7 @@ dr_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
+dr_a5xx_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
                          const VkCopyImageToBufferInfo2 *pInfo)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -786,7 +786,7 @@ dr_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdCopyImage2(VkCommandBuffer commandBuffer,
+dr_a5xx_CmdCopyImage2(VkCommandBuffer commandBuffer,
                  const VkCopyImageInfo2 *pInfo)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
@@ -808,7 +808,7 @@ dr_CmdCopyImage2(VkCommandBuffer commandBuffer,
          VkCopyImageInfo2 info = *pInfo;
          info.regionCount = 2;
          info.pRegions = one;
-         dr_CmdCopyImage2(commandBuffer, &info);
+         dr_a5xx_CmdCopyImage2(commandBuffer, &info);
          continue;
       }
 
@@ -946,7 +946,7 @@ dr_2d_format_pair(enum pipe_format src, enum pipe_format dst)
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdBlitImage2(VkCommandBuffer commandBuffer,
+dr_a5xx_CmdBlitImage2(VkCommandBuffer commandBuffer,
                  const VkBlitImageInfo2 *pInfo)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);

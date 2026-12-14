@@ -217,7 +217,7 @@ dr_meta_clear_rendering(struct dr_cmd_buffer *cmd,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount,
+dr_a5xx_CmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount,
                        const VkClearAttachment *pAttachments,
                        uint32_t rectCount, const VkClearRect *pRects)
 {
@@ -235,7 +235,7 @@ dr_CmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdClearColorImage(VkCommandBuffer commandBuffer, VkImage _image,
+dr_a5xx_CmdClearColorImage(VkCommandBuffer commandBuffer, VkImage _image,
                       VkImageLayout imageLayout,
                       const VkClearColorValue *pColor, uint32_t rangeCount,
                       const VkImageSubresourceRange *pRanges)
@@ -256,7 +256,7 @@ dr_CmdClearColorImage(VkCommandBuffer commandBuffer, VkImage _image,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer, VkImage _image,
+dr_a5xx_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer, VkImage _image,
                              VkImageLayout imageLayout,
                              const VkClearDepthStencilValue *pDepthStencil,
                              uint32_t rangeCount,
@@ -304,7 +304,7 @@ dr_meta_blit_image(struct dr_cmd_buffer *cmd, const VkBlitImageInfo2 *info)
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdResolveImage2(VkCommandBuffer commandBuffer,
+dr_a5xx_CmdResolveImage2(VkCommandBuffer commandBuffer,
                     const VkResolveImageInfo2 *pResolveImageInfo)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);

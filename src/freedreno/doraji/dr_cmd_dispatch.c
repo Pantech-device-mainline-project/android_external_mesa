@@ -265,7 +265,7 @@ dr_dispatch(struct dr_cmd_buffer *cmd, const uint32_t base[3],
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX,
+dr_a5xx_CmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX,
                    uint32_t baseGroupY, uint32_t baseGroupZ,
                    uint32_t groupCountX, uint32_t groupCountY,
                    uint32_t groupCountZ)
@@ -281,7 +281,7 @@ dr_CmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX,
 }
 
 VKAPI_ATTR void VKAPI_CALL
-dr_CmdDispatchIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer,
+dr_a5xx_CmdDispatchIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer,
                        VkDeviceSize offset)
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
