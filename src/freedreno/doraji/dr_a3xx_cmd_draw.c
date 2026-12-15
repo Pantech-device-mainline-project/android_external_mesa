@@ -513,10 +513,18 @@ dr_a3xx_emit_program(struct dr_cmd_buffer *cmd, const struct dr_a3xx_stage *s_vs
    }
 
    /* two bits of the interpolation and one of the flat shading a component */
-   uint32_t vinterp[4] = { 0 }, flatshade[2] = { 0 };
+   uint32_t vinterp[4] = { 0 }, vpsrepl[4] = { 0 }, flatshade[2] = { 0 };
    for (int j = -1; (j = ir3_next_varying(fs, j)) < (int)fs->inputs_count;) {
       uint32_t loc = fs->inputs[j].inloc;
 
+      if (fs->inputs[j].slot == VARYING_SLOT_PNTC) {
+         /* 1 is S, 2 is T, from the top as Vulkan has it */
+         u_foreach_bit(c, fs->inputs[j].compmask & 0x3) {
+            vpsrepl[loc / 16] |= (c + 1) << ((loc % 16) * 2);
+            loc++;
+         }
+         continue;
+      }
       if (!fs->inputs[j].flat)
          continue;
       u_foreach_bit(c, fs->inputs[j].compmask) {
@@ -535,10 +543,9 @@ dr_a3xx_emit_program(struct dr_cmd_buffer *cmd, const struct dr_a3xx_stage *s_vs
    dr_cs_pkt0(cs, REG_A3XX_VPC_VARYING_INTERP_MODE(0), 4);
    for (uint32_t i = 0; i < 4; i++)
       dr_cs_emit(cs, vinterp[i]);
-   /* TODO: gl_PointCoord */
    dr_cs_pkt0(cs, REG_A3XX_VPC_VARYING_PS_REPL_MODE(0), 4);
    for (uint32_t i = 0; i < 4; i++)
-      dr_cs_emit(cs, 0);
+      dr_cs_emit(cs, vpsrepl[i]);
    dr_cs_pkt0(cs, REG_A3XX_SP_FS_FLAT_SHAD_MODE_REG_0, 2);
    dr_cs_emit(cs, flatshade[0]);
    dr_cs_emit(cs, flatshade[1]);
