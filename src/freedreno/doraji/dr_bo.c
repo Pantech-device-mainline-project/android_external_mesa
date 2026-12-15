@@ -14,6 +14,7 @@
 #include "vk_physical_device.h"
 
 #include "dr_device.h"
+#include "dr_physical_device.h"
 #include "dr_drm.h"
 
 VkResult
@@ -27,8 +28,13 @@ dr_bo_create(struct dr_device *dev, uint64_t size, const char *name,
 
    bo->size = align64(size, 4096);
 
+   /* a3xx prefetches past what it reads: not into a page that is not there,
+    * a fault of which hangs it
+    */
+   const uint64_t guard = dev->pdev->info->chip == 3 ? 4096 : 0;
+
    /* write combined: what the memory type says, coherent for the CPU */
-   if (dr_drm_gem_new(dev->fd, bo->size, MSM_BO_WC, &bo->handle)) {
+   if (dr_drm_gem_new(dev->fd, bo->size + guard, MSM_BO_WC, &bo->handle)) {
       vk_free(&dev->vk.alloc, bo);
       return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
    }
