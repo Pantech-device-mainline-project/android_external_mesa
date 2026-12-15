@@ -1191,6 +1191,81 @@ TODO rename UAV src to "UAV" so disasm_field_cb can find it easily?
 	<pattern low="54" high="58">11010</pattern>  <!-- OPC -->
 </bitset>
 
+<bitset name="#instruction-cat6-a3xx-atomic-global-iova" extends="#instruction-cat6-a3xx-atomic">
+	<doc>
+		a3xx global atomics which take iova in SRC1, the encoding of
+		a6xx
+	</doc>
+
+	<gen min="300" max="399"/>
+
+	<display>
+		{SY}{JP}{NAME}.{TYPED}.{D}d.{TYPE}.{TYPE_SIZE}.g {DST}, {SRC1}, {SRC2}
+	</display>
+
+	<pattern pos="0"            >1</pattern>
+	<pattern low="1"  high="8"  >00000000</pattern> <!-- SRC3 -->
+	<pattern low="41" high="48" >00000000</pattern> <!-- SSBO/image binding point -->
+	<field   low="49" high="51" name="TYPE" type="#type-atomic"/>
+	<pattern pos="52"           >1</pattern> <!-- "G" -->
+	<pattern pos="53"           >0</pattern> <!-- UAV_IM -->
+</bitset>
+
+<bitset name="atomic.g.add" extends="#instruction-cat6-a3xx-atomic-global-iova">
+	<gen min="300" max="399"/>
+	<pattern low="54" high="58">10000</pattern>  <!-- OPC -->
+</bitset>
+
+<bitset name="atomic.g.sub" extends="#instruction-cat6-a3xx-atomic-global-iova">
+	<gen min="300" max="399"/>
+	<pattern low="54" high="58">10001</pattern>  <!-- OPC -->
+</bitset>
+
+<bitset name="atomic.g.xchg" extends="#instruction-cat6-a3xx-atomic-global-iova">
+	<gen min="300" max="399"/>
+	<pattern low="54" high="58">10010</pattern>  <!-- OPC -->
+</bitset>
+
+<bitset name="atomic.g.inc" extends="#instruction-cat6-a3xx-atomic-global-iova">
+	<gen min="300" max="399"/>
+	<pattern low="54" high="58">10011</pattern>  <!-- OPC -->
+</bitset>
+
+<bitset name="atomic.g.dec" extends="#instruction-cat6-a3xx-atomic-global-iova">
+	<gen min="300" max="399"/>
+	<pattern low="54" high="58">10100</pattern>  <!-- OPC -->
+</bitset>
+
+<bitset name="atomic.g.cmpxchg" extends="#instruction-cat6-a3xx-atomic-global-iova">
+	<gen min="300" max="399"/>
+	<pattern low="54" high="58">10101</pattern>  <!-- OPC -->
+</bitset>
+
+<bitset name="atomic.g.min" extends="#instruction-cat6-a3xx-atomic-global-iova">
+	<gen min="300" max="399"/>
+	<pattern low="54" high="58">10110</pattern>  <!-- OPC -->
+</bitset>
+
+<bitset name="atomic.g.max" extends="#instruction-cat6-a3xx-atomic-global-iova">
+	<gen min="300" max="399"/>
+	<pattern low="54" high="58">10111</pattern>  <!-- OPC -->
+</bitset>
+
+<bitset name="atomic.g.and" extends="#instruction-cat6-a3xx-atomic-global-iova">
+	<gen min="300" max="399"/>
+	<pattern low="54" high="58">11000</pattern>  <!-- OPC -->
+</bitset>
+
+<bitset name="atomic.g.or" extends="#instruction-cat6-a3xx-atomic-global-iova">
+	<gen min="300" max="399"/>
+	<pattern low="54" high="58">11001</pattern>  <!-- OPC -->
+</bitset>
+
+<bitset name="atomic.g.xor" extends="#instruction-cat6-a3xx-atomic-global-iova">
+	<gen min="300" max="399"/>
+	<pattern low="54" high="58">11010</pattern>  <!-- OPC -->
+</bitset>
+
 <bitset name="ray_intersection" extends="#instruction-cat6">
 	<doc>
 		Instruction for intersecting a ray. Unlike other instructions,

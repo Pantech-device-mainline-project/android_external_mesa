@@ -55,10 +55,43 @@ SOFTWARE.
 </bitset>
 
 <bitset name="bar" extends="#instruction-cat7-barrier">
+	<gen min="400"/>
 	<pattern low="55" high="58">0000</pattern>
 </bitset>
 
 <bitset name="fence" extends="#instruction-cat7-barrier">
+	<gen min="400"/>
+	<pattern low="55" high="58">0001</pattern>
+</bitset>
+
+<bitset name="#instruction-cat7-barrier-a3xx" extends="#instruction-cat7">
+	<doc>
+		As the blob has them on a330: bar.l is f0200000, bar.g f0400000
+		and fence.g.r.w e0d80000
+	</doc>
+	<display>
+		{SY}{SS}{JP}{NAME}{G}{L}{R}{W}
+	</display>
+	<pattern low="45" high="50">x0xxxx</pattern>
+	<field   pos="51"          name="W"  type="bool" display=".w"  />  <!-- write -->
+	<field   pos="52"          name="R"  type="bool" display=".r"  />  <!-- read -->
+	<field   pos="53"          name="L"  type="bool" display=".l"  />  <!-- local -->
+	<field   pos="54"          name="G"  type="bool" display=".g"  />  <!-- global -->
+	<encode>
+		<map name="W">src->cat7.w</map>
+		<map name="R">src->cat7.r</map>
+		<map name="L">src->cat7.l</map>
+		<map name="G">src->cat7.g</map>
+	</encode>
+</bitset>
+
+<bitset name="bar" extends="#instruction-cat7-barrier-a3xx">
+	<gen min="300" max="399"/>
+	<pattern low="55" high="58">0000</pattern>
+</bitset>
+
+<bitset name="fence" extends="#instruction-cat7-barrier-a3xx">
+	<gen min="300" max="399"/>
 	<pattern low="55" high="58">0001</pattern>
 </bitset>
 
