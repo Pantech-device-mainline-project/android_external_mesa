@@ -82,6 +82,31 @@ struct dr_a3xx_dispatch_ib {
    uint32_t run;
 };
 
+/* The textures that the samples of an image too wide are read as, see
+ * dr_a3xx_wide_ms_descriptor(): the texels of a row, the rows 32768 samples
+ * take at most, and what the rows of the image are aligned to
+ */
+#define DR_A3XX_WIDE_MS_WIDTH  2048
+#define DR_A3XX_WIDE_MS_HEIGHT 64
+#define DR_A3XX_WIDE_MS_ROWS   32
+
+/* What the constants of a shader have of a texture with samples, whose width
+ * and height are others: those of the image less one, and whether it is one of
+ * those too wide.  In a view it is in the place of the second level.
+ */
+#define DR_A3XX_MS_SIZE_HEIGHT_SHIFT 14
+#define DR_A3XX_MS_SIZE_MASK         0x3fff
+#define DR_A3XX_MS_SIZE_WIDE         (1u << 31)
+#define DR_A3XX_VIEW_MS_SIZE         (DR_A3XX_TEX_CONST_DWORDS + 1)
+
+/* The pixels with samples a draw reaches, in x and in y: the rasterizer has
+ * 8192 in each, 4 of them to a pixel
+ */
+#define DR_A3XX_MS_WINDOW 2048
+
+/* Of RB_MRT_BUF_INFO, in bytes */
+#define DR_A3XX_MAX_COLOR_PITCH (0x7fff << 5)
+
 /* What of an indirect draw comes from the buffer: the draws of 256 instances
  * at most each, what the packet takes
  */
@@ -189,8 +214,10 @@ bool dr_a3xx_nir_check_ubos(struct nir_shader *nir, uint32_t size_dword);
 bool dr_a3xx_nir_lower_ssbos(struct nir_shader *nir, uint32_t table_vec4);
 bool dr_a3xx_nir_lower_images(struct nir_shader *nir, uint32_t table_dword);
 bool dr_a3xx_nir_lower_instance_id(struct nir_shader *nir);
-bool dr_a3xx_nir_lower_tex_ms(struct nir_shader *nir);
+bool dr_a3xx_nir_lower_tex_ms(struct nir_shader *nir, uint32_t size_dword);
+bool dr_a3xx_nir_has_tex_ms(struct nir_shader *nir);
 bool dr_a3xx_nir_lower_centroid(struct nir_shader *nir);
+bool dr_a3xx_nir_lower_ms_window(struct nir_shader *nir, uint32_t dword);
 bool dr_a3xx_nir_lower_tex_buf(struct nir_shader *nir);
 bool dr_a3xx_nir_has_shared_atomics(struct nir_shader *nir);
 

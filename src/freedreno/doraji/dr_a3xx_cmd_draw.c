@@ -90,13 +90,39 @@ dr_a3xx_raster_scale(const struct dr_render_state *r)
    return r->samples > VK_SAMPLE_COUNT_1_BIT ? 4 : 1;
 }
 
+/* The rows of the part of the targets with samples that is drawn to at once:
+ * one row of tiles where the pitch does not fit its register, which is then not
+ * used
+ */
+static uint32_t
+dr_a3xx_window_height(const struct dr_render_state *r)
+{
+   for (uint32_t i = 0; i < r->color_count; i++) {
+      if (!r->color[i])
+         continue;
+
+      const struct dr_image *image =
+         container_of(r->color[i]->vk.image, struct dr_image, vk);
+      if (fdl_pitch(&image->layout[0], r->color[i]->vk.base_mip_level) * 4 >
+          DR_A3XX_MAX_COLOR_PITCH)
+         return 4;
+   }
+
+   return DR_A3XX_MS_WINDOW;
+}
+
 static void
 dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
 {
    const struct dr_render_state *r = &cmd->state.render;
-   const uint32_t width = r->area.offset.x + r->area.extent.width;
-   const uint32_t height = r->area.offset.y + r->area.extent.height;
    const uint32_t scale = dr_a3xx_raster_scale(r);
+   const uint32_t wx = r->window[0], wy = r->window[1];
+   const uint32_t max_width = scale > 1 ? DR_A3XX_MS_WINDOW : ~0u;
+   const uint32_t max_height = scale > 1 ? dr_a3xx_window_height(r) : ~0u;
+   const uint32_t width =
+      MIN2(r->area.offset.x + r->area.extent.width - wx, max_width);
+   const uint32_t height =
+      MIN2(r->area.offset.y + r->area.extent.height - wy, max_height);
    struct dr_cs *cs = &cmd->cs;
 
    dr_cs_reg0(cs, REG_A3XX_RB_FRAME_BUFFER_DIMENSION,
@@ -118,7 +144,8 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
 
          /* the pitch of the tiles is of a row of them, of 4 rows of texels */
          const uint32_t buf_pitch =
-            fdl_pitch(layout, level) * (layout->tile_mode ? 4 : 1);
+            MIN2(fdl_pitch(layout, level) * (layout->tile_mode ? 4 : 1),
+                 DR_A3XX_MAX_COLOR_PITCH);
 
          buf_info =
             A3XX_RB_MRT_BUF_INFO_COLOR_FORMAT(dr_a3xx_pipe2color(format)) |
@@ -126,8 +153,10 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
             A3XX_RB_MRT_BUF_INFO_COLOR_BUF_PITCH(buf_pitch) |
             A3XX_RB_MRT_BUF_INFO_COLOR_SWAP(dr_a3xx_pipe2swap(format)) |
             COND(util_format_is_srgb(format), A3XX_RB_MRT_BUF_INFO_COLOR_SRGB);
+         /* what has samples is in tiles */
          base = dr_image_iova(image, level,
-                              view->vk.base_array_layer + r->view);
+                              view->vk.base_array_layer + r->view) +
+                wy * fdl_pitch(layout, level) + wx * 4 * layout->cpp;
          output = A3XX_SP_FS_IMAGE_OUTPUT_REG_MRTFORMAT(
             dr_a3xx_fs_output_format(format));
       }
@@ -161,11 +190,13 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
          container_of(zs->vk.image, struct dr_image, vk);
       const uint32_t level = zs->vk.base_mip_level;
 
+      pitch = fdl_pitch(&image->layout[0], level);
       info = A3XX_RB_DEPTH_INFO_DEPTH_FORMAT(
                 dr_a3xx_depth_format(image->layout[0].format)) |
-             A3XX_RB_DEPTH_INFO_DEPTH_BASE(dr_image_iova(
-                image, level, zs->vk.base_array_layer + r->view));
-      pitch = fdl_pitch(&image->layout[0], level);
+             A3XX_RB_DEPTH_INFO_DEPTH_BASE(
+                dr_image_iova(image, level,
+                              zs->vk.base_array_layer + r->view) +
+                wy * pitch + wx * 4 * image->layout[0].cpp);
    }
    dr_cs_pkt0(cs, REG_A3XX_RB_DEPTH_INFO, 2);
    dr_cs_emit(cs, info);
@@ -698,13 +729,19 @@ dr_a3xx_emit_viewport_scissor(struct dr_cmd_buffer *cmd)
                        (int64_t)area->offset.x + area->extent.width);
    int32_t maxy = MIN2((int64_t)sc->offset.y + sc->extent.height,
                        (int64_t)area->offset.y + area->extent.height);
+   const struct dr_render_state *r = &cmd->state.render;
+   const uint32_t scale = dr_a3xx_raster_scale(r);
+   if (scale > 1) {
+      minx = MAX2(minx - (int32_t)r->window[0], 0);
+      miny = MAX2(miny - (int32_t)r->window[1], 0);
+      maxx = MIN2(maxx - (int32_t)r->window[0], DR_A3XX_MS_WINDOW);
+      maxy = MIN2(maxy - (int32_t)r->window[1], dr_a3xx_window_height(r));
+   }
    /* an empty one: the top left past the bottom right */
    if (maxx <= minx || maxy <= miny) {
       minx = miny = 1;
       maxx = maxy = 1;
    }
-
-   const uint32_t scale = dr_a3xx_raster_scale(&cmd->state.render);
 
    dr_cs_pkt0(cs, REG_A3XX_GRAS_SC_WINDOW_SCISSOR_TL, 2);
    dr_cs_emit(cs, A3XX_GRAS_SC_WINDOW_SCISSOR_TL_X(minx * scale) |
@@ -721,10 +758,10 @@ dr_a3xx_emit_viewport_scissor(struct dr_cmd_buffer *cmd)
    dr_a3xx_wfi(cs);
    dr_cs_pkt0(cs, REG_A3XX_GRAS_CL_VPORT_XOFFSET, 6);
    dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_XOFFSET(
-                     (vp->x + vp->width / 2.0f) * scale - 0.5f));
+                     (vp->x - r->window[0] + vp->width / 2.0f) * scale - 0.5f));
    dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_XSCALE(vp->width / 2.0f * scale));
    dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_YOFFSET(
-                     (vp->y + vp->height / 2.0f) * scale - 0.5f));
+                     (vp->y - r->window[1] + vp->height / 2.0f) * scale - 0.5f));
    dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_YSCALE(vp->height / 2.0f * scale));
    dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_ZOFFSET(zoffset));
    dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_ZSCALE(zscale));
@@ -1286,6 +1323,51 @@ dr_a3xx_next_view(struct dr_cmd_buffer *cmd, uint32_t *views)
    return view;
 }
 
+/* The rasterizer does not reach all the pixels of a large target with
+ * samples: the draws are repeated for each part of it the scissor has. True
+ * if there is another one, to which the next draw is then; the first one is
+ * left after the last.
+ */
+static bool
+dr_a3xx_next_window(struct dr_cmd_buffer *cmd)
+{
+   struct dr_render_state *r = &cmd->state.render;
+   const VkRect2D *sc = &cmd->vk.dynamic_graphics_state.vp.scissors[0];
+   const uint32_t width = r->area.offset.x + r->area.extent.width;
+   const uint32_t height = r->area.offset.y + r->area.extent.height;
+   uint32_t x = r->window[0], y = r->window[1];
+
+   if (dr_a3xx_raster_scale(r) == 1)
+      return false;
+
+   const uint32_t rows = dr_a3xx_window_height(r);
+   if (width <= DR_A3XX_MS_WINDOW && height <= rows)
+      return false;
+
+   do {
+      x += DR_A3XX_MS_WINDOW;
+      if (x >= width) {
+         x = 0;
+         y += rows;
+      }
+      if (y >= height)
+         x = y = 0;
+   } while ((x || y) &&
+            (sc->offset.x >= (int64_t)x + DR_A3XX_MS_WINDOW ||
+             sc->offset.y >= (int64_t)y + rows ||
+             (int64_t)sc->offset.x + sc->extent.width <= x ||
+             (int64_t)sc->offset.y + sc->extent.height <= y));
+
+   if (x != r->window[0] || y != r->window[1]) {
+      r->window[0] = x;
+      r->window[1] = y;
+      dr_a3xx_emit_flush_all(&cmd->cs);
+      dr_a3xx_emit_render_targets(cmd);
+   }
+
+   return x || y;
+}
+
 static void
 dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
              uint32_t instances, uint32_t first, int32_t vertex_offset,
@@ -1299,8 +1381,10 @@ dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
          if (view != cmd->state.render.view)
             dr_a3xx_cmd_set_layer(cmd, view);
       }
-      dr_a3xx_draw_view(cmd, indexed, count, instances, first, vertex_offset,
-                        first_instance, draw_id);
+      do {
+         dr_a3xx_draw_view(cmd, indexed, count, instances, first,
+                           vertex_offset, first_instance, draw_id);
+      } while (dr_a3xx_next_window(cmd));
    } while (views);
 }
 
@@ -1316,7 +1400,9 @@ dr_a3xx_draw_indirect(struct dr_cmd_buffer *cmd, bool indexed, uint32_t src,
          if (view != cmd->state.render.view)
             dr_a3xx_cmd_set_layer(cmd, view);
       }
-      dr_a3xx_draw_indirect_view(cmd, indexed, src, draw_count, stride);
+      do {
+         dr_a3xx_draw_indirect_view(cmd, indexed, src, draw_count, stride);
+      } while (dr_a3xx_next_window(cmd));
    } while (views);
 }
 

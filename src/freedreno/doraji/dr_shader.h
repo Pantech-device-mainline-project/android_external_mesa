@@ -128,6 +128,13 @@ struct dr_shader {
     */
    bool shared_atomics;
 
+   /* a fragment shader of a3xx for samples: dr_render_state::window is in its
+    * constants
+    */
+   bool ms_window;
+   /* a shader of a3xx that reads samples: the sizes of its textures are too */
+   bool ms_sizes;
+
    /* a fragment shader that reads input attachments, see dr_feedback.c */
    bool reads_input_attachments;
 

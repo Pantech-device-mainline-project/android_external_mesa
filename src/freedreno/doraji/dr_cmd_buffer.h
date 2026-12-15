@@ -56,6 +56,11 @@ struct dr_render_state {
    uint32_t view_mask;
    uint32_t view;
 
+   /* a3xx: the first pixel of the part of the targets the draws are to, see
+    * dr_a3xx_next_window()
+    */
+   uint32_t window[2];
+
    /* the formats, which a secondary command buffer has too */
    uint32_t color_count;
    VkFormat color_format[DR_MAX_RTS];

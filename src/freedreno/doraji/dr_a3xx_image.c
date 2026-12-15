@@ -45,6 +45,17 @@ dr_a3xx_tile_mode(const struct dr_image *image, enum pipe_format format)
    return dr_a3xx_pipe2color(format) != RB_NONE ? TILE_4X4 : LINEAR;
 }
 
+/* Whether the samples of an image do not fit a texture 4 times as wide, see
+ * dr_a3xx_wide_ms_descriptor(): the pitch has 18 bits
+ */
+static bool
+dr_a3xx_wide_ms(const struct fdl_layout *layout)
+{
+   return layout->nr_samples > 1 &&
+          (layout->width0 * layout->nr_samples > 8192 ||
+           fdl_pitch(layout, 0) * 4 > 0x3ffff);
+}
+
 /* The slices of a level one after the other, the levels after them */
 void
 dr_a3xx_image_plane_layout(struct dr_image *image, uint32_t plane,
@@ -78,11 +89,16 @@ dr_a3xx_image_plane_layout(struct dr_image *image, uint32_t plane,
    if (image->row_pitch)
       layout->pitch0 = image->row_pitch;
 
+   /* the rows of tiles of it are to be layers, in units of 4K */
+   const bool wide_ms = dr_a3xx_wide_ms(layout);
+   if (wide_ms)
+      fdl_set_pitchalign(layout, MAX2(fdl_cpp_shift(layout) + 5, 10));
+
    for (uint32_t level = 0; level < layout->mip_levels; level++) {
       uint32_t rows =
          util_format_get_nblocksy(format, u_minify(layout->height0, level));
-      if (zs)
-         rows = align(rows, 32);
+      if (zs || wide_ms)
+         rows = align(rows, DR_A3XX_WIDE_MS_ROWS);
       else if (layout->tile_mode)
          rows = align(rows, 4);
       const uint32_t size = align(rows * fdl_pitch(layout, level), alignment);
@@ -101,6 +117,30 @@ dr_a3xx_image_plane_layout(struct dr_image *image, uint32_t plane,
       layout->size += (uint64_t)slice->size0 *
                       u_minify(layout->depth0, level) * vk->array_layers;
    }
+}
+
+/* A view of what dr_a3xx_wide_ms() is for: a 2D array, of which a layer is a
+ * row of tiles of the image, put in rows of DR_A3XX_WIDE_MS_WIDTH texels, the
+ * samples being texels.
+ */
+static void
+dr_a3xx_wide_ms_descriptor(const struct dr_image_view *view,
+                           const struct fdl_layout *layout, uint32_t *d)
+{
+   const uint32_t tile_row = fdl_pitch(layout, 0) * 4;
+   const uint32_t layers =
+      layout->slices[0].size0 / tile_row * view->vk.layer_count;
+   const uint32_t texel = layout->cpp / layout->nr_samples;
+
+   d[1] = A3XX_TEX_CONST_1_WIDTH(DR_A3XX_WIDE_MS_WIDTH) |
+          A3XX_TEX_CONST_1_HEIGHT(DR_A3XX_WIDE_MS_HEIGHT) |
+          (d[1] & A3XX_TEX_CONST_1_PITCHALIGN__MASK);
+   d[2] = A3XX_TEX_CONST_2_PITCH(DR_A3XX_WIDE_MS_WIDTH * 4 * texel);
+   /* TODO: the layers of an array past the 2048 rows of tiles there is room
+    * for
+    */
+   d[3] = A3XX_TEX_CONST_3_DEPTH(MIN2(layers, 2048) - 1) |
+          A3XX_TEX_CONST_3_LAYERSZ1(tile_row);
 }
 
 static void
@@ -125,8 +165,17 @@ dr_a3xx_view_descriptor(const struct dr_image_view *view,
       width = util_format_get_nblocksx(layout->format, width);
       height = util_format_get_nblocksy(layout->format, height);
    }
-   /* TODO: wider than the 4095 texels the field has room for */
-   width = MIN2(width * layout->nr_samples, 0x3fff);
+   const uint32_t ms_size = (layout->width0 - 1) |
+                            (layout->height0 - 1)
+                               << DR_A3XX_MS_SIZE_HEIGHT_SHIFT |
+                            COND(dr_a3xx_wide_ms(layout), DR_A3XX_MS_SIZE_WIDE);
+   if (layout->nr_samples > 1) {
+      /* The fetches from large ones of other sizes are off by a texel at
+       * times. The shaders check the size.
+       */
+      width = util_next_power_of_two(width * layout->nr_samples);
+      height = util_next_power_of_two(height);
+   }
 
    unsigned char swiz[4];
    vk_component_mapping_to_pipe_swizzle(view->vk.swizzle, swiz);
@@ -190,13 +239,18 @@ dr_a3xx_view_descriptor(const struct dr_image_view *view,
           A3XX_TEX_CONST_0_TYPE(type);
    d[1] = A3XX_TEX_CONST_1_WIDTH(width) | A3XX_TEX_CONST_1_HEIGHT(height) |
           A3XX_TEX_CONST_1_PITCHALIGN(layout->pitchalign - 4 + tile_shift);
-   d[2] = A3XX_TEX_CONST_2_PITCH(fdl_pitch(layout, level) << tile_shift);
+   if (dr_a3xx_wide_ms(layout))
+      dr_a3xx_wide_ms_descriptor(view, layout, d);
+   else
+      d[2] = A3XX_TEX_CONST_2_PITCH(fdl_pitch(layout, level) << tile_shift);
 
    for (uint32_t i = 0; i < level_count; i++) {
       d[DR_A3XX_TEX_CONST_DWORDS + i] = dr_image_plane_iova(
          image, plane, level + i,
          type == A3XX_TEX_3D ? 0 : view->vk.base_array_layer);
    }
+   if (layout->nr_samples > 1)
+      d[DR_A3XX_VIEW_MS_SIZE] = ms_size;
 }
 
 /* What the constants have of a storage image */

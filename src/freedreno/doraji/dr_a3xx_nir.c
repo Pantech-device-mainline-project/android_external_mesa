@@ -377,73 +377,9 @@ dr_a3xx_nir_lower_instance_id(nir_shader *nir)
                                      nir_metadata_control_flow, NULL);
 }
 
-/* The samples of a texel are one after the other, in tiles of 4x4 texels: as
- * a texture of one sample, 4 times as wide, each row of such a tile is a tile
- */
-static bool
-lower_tex_ms(nir_builder *b, nir_tex_instr *tex, void *data)
-{
-   if (tex->sampler_dim != GLSL_SAMPLER_DIM_MS &&
-       tex->sampler_dim != GLSL_SAMPLER_DIM_SUBPASS_MS)
-      return false;
-
-   b->cursor = nir_before_instr(&tex->instr);
-
-   switch (tex->op) {
-   case nir_texop_texture_samples:
-      nir_def_replace(&tex->def, nir_imm_intN_t(b, 4, tex->def.bit_size));
-      return true;
-
-   case nir_texop_txs: {
-      tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
-      if (nir_tex_instr_src_index(tex, nir_tex_src_lod) < 0)
-         nir_tex_instr_add_src(tex, nir_tex_src_lod, nir_imm_int(b, 0));
-      b->cursor = nir_after_instr(&tex->instr);
-      nir_def *size = nir_vector_insert_imm(
-         b, &tex->def, nir_ushr_imm(b, nir_channel(b, &tex->def, 0), 2), 0);
-      nir_def_rewrite_uses_after(&tex->def, size);
-      return true;
-   }
-
-   case nir_texop_txf_ms: {
-      const int c = nir_tex_instr_src_index(tex, nir_tex_src_coord);
-      nir_def *coord = nir_i2i32(b, tex->src[c].src.ssa);
-      nir_def *sample =
-         nir_i2i32(b, nir_steal_tex_src(tex, nir_tex_src_ms_index));
-      nir_def *x = nir_channel(b, coord, 0), *y = nir_channel(b, coord, 1);
-
-      /* 16 to a tile of 4x4 texels, then one to a row, then the sample */
-      nir_def *sx = nir_ishl_imm(b, nir_iand_imm(b, x, ~3), 2);
-      sx = nir_iadd(b, sx, nir_ishl_imm(b, nir_iand_imm(b, y, 3), 2));
-      sx = nir_iadd(b, sx, sample);
-      nir_def *sy = nir_iadd(b, nir_iand_imm(b, y, ~3),
-                             nir_iand_imm(b, x, 3));
-
-      coord = nir_vector_insert_imm(b, coord, sx, 0);
-      coord = nir_vector_insert_imm(b, coord, sy, 1);
-      const int c2 = nir_tex_instr_src_index(tex, nir_tex_src_coord);
-      nir_src_rewrite(&tex->src[c2].src, coord);
-      nir_tex_instr_add_src(tex, nir_tex_src_lod, nir_imm_int(b, 0));
-      tex->op = nir_texop_txf;
-      tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
-      return true;
-   }
-
-   default:
-      return false;
-   }
-}
-
-bool
-dr_a3xx_nir_lower_tex_ms(nir_shader *nir)
-{
-   return nir_shader_tex_pass(nir, lower_tex_ms, nir_metadata_control_flow,
-                              NULL);
-}
-
-/* The texels of the buffer of a texture */
+/* The size of a texture as its constants have it: a 2D array */
 static nir_def *
-load_texel_count(nir_builder *b, const nir_tex_instr *of)
+load_tex_size(nir_builder *b, const nir_tex_instr *of)
 {
    const int offset = nir_tex_instr_src_index(of, nir_tex_src_texture_offset);
    nir_tex_instr *tex = nir_tex_instr_create(b->shader, 1 + (offset >= 0));
@@ -462,11 +398,140 @@ load_texel_count(nir_builder *b, const nir_tex_instr *of)
    nir_def_init(&tex->instr, &tex->def, 3, 32);
    nir_builder_instr_insert(b, &tex->instr);
 
+   return &tex->def;
+}
+
+static bool
+is_tex_ms(const nir_tex_instr *tex)
+{
+   return tex->sampler_dim == GLSL_SAMPLER_DIM_MS ||
+          tex->sampler_dim == GLSL_SAMPLER_DIM_SUBPASS_MS;
+}
+
+/* The samples of a texel are one after the other, in tiles of 4x4 texels: as
+ * a texture of one sample, 4 times as wide, each row of such a tile is a tile.
+ *
+ * Of those that are too wide for it each row of tiles is a layer, the tiles of
+ * it in rows of DR_A3XX_WIDE_MS_WIDTH texels, see dr_a3xx_wide_ms_descriptor().
+ */
+static bool
+lower_tex_ms(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   const uint32_t size_dword = *(const uint32_t *)data;
+
+   if (!is_tex_ms(tex))
+      return false;
+
+   b->cursor = nir_before_instr(&tex->instr);
+
+   if (tex->op == nir_texop_texture_samples) {
+      nir_def_replace(&tex->def, nir_imm_intN_t(b, 4, tex->def.bit_size));
+      return true;
+   }
+   if (tex->op != nir_texop_txs && tex->op != nir_texop_txf_ms)
+      return false;
+
+   const int offset = nir_tex_instr_src_index(tex, nir_tex_src_texture_offset);
+   nir_def *size = nir_load_const_ir3(
+      b, 1, 32,
+      offset >= 0 ? nir_u2u32(b, tex->src[offset].src.ssa) : nir_imm_int(b, 0),
+      .base = size_dword + tex->texture_index);
+   nir_def *last_x = nir_iand_imm(b, size, DR_A3XX_MS_SIZE_MASK);
+   nir_def *last_y = nir_iand_imm(
+      b, nir_ushr_imm(b, size, DR_A3XX_MS_SIZE_HEIGHT_SHIFT),
+      DR_A3XX_MS_SIZE_MASK);
+   nir_def *wide = nir_ine_imm(b, nir_iand_imm(b, size, DR_A3XX_MS_SIZE_WIDE),
+                               0);
+   /* the rows of tiles of a layer of the image */
+   nir_def *tile_rows = nir_imul_imm(
+      b, nir_iadd_imm(b, nir_udiv_imm(b, last_y, DR_A3XX_WIDE_MS_ROWS), 1),
+      DR_A3XX_WIDE_MS_ROWS / 4);
+
+   if (tex->op == nir_texop_txs) {
+      nir_def *comps[3] = {
+         nir_iadd_imm(b, last_x, 1),
+         nir_iadd_imm(b, last_y, 1),
+      };
+      if (tex->def.num_components > 2) {
+         nir_def *layers = nir_channel(b, load_tex_size(b, tex), 2);
+         comps[2] = nir_bcsel(b, wide, nir_udiv(b, layers, tile_rows), layers);
+      }
+      nir_def_replace(&tex->def,
+                      nir_u2uN(b, nir_vec(b, comps, tex->def.num_components),
+                               tex->def.bit_size));
+      return true;
+   }
+
+   const int c = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+   nir_def *coord = nir_i2i32(b, tex->src[c].src.ssa);
+   nir_def *sample =
+      nir_i2i32(b, nir_steal_tex_src(tex, nir_tex_src_ms_index));
+   nir_def *x = nir_umin(b, nir_channel(b, coord, 0), last_x);
+   nir_def *y = nir_umin(b, nir_channel(b, coord, 1), last_y);
+   nir_def *layer = tex->is_array ? nir_channel(b, coord, 2)
+                                  : nir_imm_int(b, 0);
+
+   /* 16 to a tile of 4x4 texels, then one to a row, then the sample */
+   nir_def *sx = nir_ishl_imm(b, nir_iand_imm(b, x, ~3), 2);
+   sx = nir_iadd(b, sx, nir_ishl_imm(b, nir_iand_imm(b, y, 3), 2));
+   sx = nir_iadd(b, sx, sample);
+   nir_def *row = nir_iand_imm(b, x, 3);
+
+   nir_def *wide_x = nir_iand_imm(b, sx, DR_A3XX_WIDE_MS_WIDTH - 1);
+   nir_def *wide_y = nir_imul_imm(
+      b, nir_udiv_imm(b, sx, DR_A3XX_WIDE_MS_WIDTH), 4);
+   nir_def *wide_layer =
+      nir_iadd(b, nir_imul(b, layer, tile_rows), nir_ushr_imm(b, y, 2));
+
+   coord = nir_bcsel(
+      b, wide, nir_vec3(b, wide_x, nir_iadd(b, wide_y, row), wide_layer),
+      nir_vec3(b, sx, nir_iadd(b, nir_iand_imm(b, y, ~3), row), layer));
+
+   const int c2 = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+   nir_src_rewrite(&tex->src[c2].src, coord);
+   nir_tex_instr_add_src(tex, nir_tex_src_lod, nir_imm_int(b, 0));
+   tex->op = nir_texop_txf;
+   tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+   tex->is_array = true;
+   tex->coord_components = 3;
+   return true;
+}
+
+/* size_dword: the constants that have the DR_A3XX_VIEW_MS_SIZE of each texture */
+bool
+dr_a3xx_nir_lower_tex_ms(nir_shader *nir, uint32_t size_dword)
+{
+   return nir_shader_tex_pass(nir, lower_tex_ms, nir_metadata_control_flow,
+                              &size_dword);
+}
+
+bool
+dr_a3xx_nir_has_tex_ms(nir_shader *nir)
+{
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_tex &&
+                is_tex_ms(nir_instr_as_tex(instr)))
+               return true;
+         }
+      }
+   }
+
+   return false;
+}
+
+/* The texels of the buffer of a texture */
+static nir_def *
+load_texel_count(nir_builder *b, const nir_tex_instr *of)
+{
+   nir_def *size = load_tex_size(b, of);
+
    /* the full rows, and the last one */
    return nir_iadd(b, nir_imul_imm(b, nir_iadd_imm(
-                                         b, nir_channel(b, &tex->def, 1), -1),
+                                         b, nir_channel(b, size, 1), -1),
                                    DR_A3XX_TEXEL_BUFFER_WIDTH),
-                   nir_channel(b, &tex->def, 2));
+                   nir_channel(b, size, 2));
 }
 
 /* The texel buffers, textures of rows: zero past the last texel */
@@ -598,6 +663,36 @@ dr_a3xx_nir_lower_centroid(nir_shader *nir)
 
    return nir_shader_intrinsics_pass(nir, lower_centroid,
                                      nir_metadata_control_flow, centroids);
+}
+
+/* The place in the targets, not in the part of them that is drawn to, see
+ * dr_a3xx_next_window()
+ */
+static bool
+lower_frag_coord(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   const uint32_t dword = *(const uint32_t *)data;
+
+   if (intr->intrinsic != nir_intrinsic_load_frag_coord)
+      return false;
+
+   b->cursor = nir_after_instr(&intr->instr);
+   nir_def *coord = &intr->def;
+   for (uint32_t c = 0; c < 2; c++) {
+      nir_def *window = nir_load_const_ir3(b, 1, 32, nir_imm_int(b, 0),
+                                           .base = dword + c);
+      coord = nir_vector_insert_imm(
+         b, coord, nir_fadd(b, nir_channel(b, &intr->def, c), window), c);
+   }
+   nir_def_rewrite_uses_after(&intr->def, coord);
+   return true;
+}
+
+bool
+dr_a3xx_nir_lower_ms_window(nir_shader *nir, uint32_t dword)
+{
+   return nir_shader_intrinsics_pass(nir, lower_frag_coord,
+                                     nir_metadata_control_flow, &dword);
 }
 
 bool

@@ -523,10 +523,16 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
       a3xx && shader->slots.count[DR_SLOT_UBO] && info->robustness &&
       info->robustness->uniform_buffers !=
          VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT;
-   if (a3xx && (storage_dw || check_ubos)) {
+   shader->ms_window =
+      a3xx && info->stage == MESA_SHADER_FRAGMENT && cstate->msaa;
+   shader->ms_sizes = a3xx && dr_a3xx_nir_has_tex_ms(nir);
+   const uint32_t ms_dw =
+      (shader->ms_window ? 2 : 0) +
+      (shader->ms_sizes ? shader->slots.count[DR_SLOT_TEX] : 0);
+   if (a3xx && (storage_dw || ms_dw || check_ubos)) {
       const uint32_t ubos = check_ubos ? shader->slots.count[DR_SLOT_UBO] : 0;
       ir3_const_alloc(&const_allocs, IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET,
-                      DIV_ROUND_UP(storage_dw + ubos, 4), 1);
+                      DIV_ROUND_UP(storage_dw + ms_dw + ubos, 4), 1);
    }
 
    NIR_PASS(_, nir, nir_lower_explicit_io,
@@ -547,11 +553,16 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    if (check_ubos) {
       NIR_PASS(_, nir, dr_a3xx_nir_check_ubos,
                const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
-                        .offset_vec4 * 4 + storage_dw);
+                        .offset_vec4 * 4 + storage_dw + ms_dw);
    }
    if (a3xx) {
       NIR_PASS(_, nir, dr_a3xx_nir_lower_global);
-      NIR_PASS(_, nir, dr_a3xx_nir_lower_tex_ms);
+      if (shader->ms_sizes) {
+         NIR_PASS(_, nir, dr_a3xx_nir_lower_tex_ms,
+                  const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
+                           .offset_vec4 * 4 + storage_dw +
+                     (shader->ms_window ? 2 : 0));
+      }
       NIR_PASS(_, nir, dr_a3xx_nir_lower_tex_buf);
       if (info->stage == MESA_SHADER_VERTEX)
          NIR_PASS(_, nir, dr_a3xx_nir_lower_instance_id);
@@ -598,8 +609,12 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    NIR_PASS(_, nir, nir_lower_mem_access_bit_sizes, &mem_options);
 
    ir3_nir_lower_io(nir);
-   if (a3xx && info->stage == MESA_SHADER_FRAGMENT && cstate->msaa)
+   if (shader->ms_window) {
+      NIR_PASS(_, nir, dr_a3xx_nir_lower_ms_window,
+               const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
+                        .offset_vec4 * 4 + storage_dw);
       NIR_PASS(_, nir, dr_a3xx_nir_lower_centroid);
+   }
 
    NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_push_constant,
             nir_metadata_control_flow, &push_vec4);
