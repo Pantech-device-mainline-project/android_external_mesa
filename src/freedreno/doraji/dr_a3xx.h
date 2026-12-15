@@ -258,6 +258,7 @@ bool dr_a3xx_nir_check_ubos(struct nir_shader *nir, uint32_t size_dword);
 bool dr_a3xx_nir_lower_ssbos(struct nir_shader *nir, uint32_t table_vec4);
 bool dr_a3xx_nir_lower_images(struct nir_shader *nir, uint32_t table_dword);
 bool dr_a3xx_nir_lower_instance_id(struct nir_shader *nir);
+bool dr_a3xx_nir_lower_gather(struct nir_shader *nir);
 bool dr_a3xx_nir_lower_tex_ms(struct nir_shader *nir, uint32_t size_dword);
 bool dr_a3xx_nir_has_tex_ms(struct nir_shader *nir);
 bool dr_a3xx_nir_lower_centroid(struct nir_shader *nir);

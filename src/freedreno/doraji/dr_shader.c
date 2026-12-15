@@ -563,6 +563,7 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
                            .offset_vec4 * 4 + storage_dw +
                      (shader->ms_window ? 2 : 0));
       }
+      NIR_PASS(_, nir, dr_a3xx_nir_lower_gather);
       NIR_PASS(_, nir, dr_a3xx_nir_lower_tex_buf);
       if (info->stage == MESA_SHADER_VERTEX)
          NIR_PASS(_, nir, dr_a3xx_nir_lower_instance_id);

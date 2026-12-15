@@ -401,6 +401,152 @@ load_tex_size(nir_builder *b, const nir_tex_instr *of)
    return &tex->def;
 }
 
+/* a3xx has no gather: the four texels on their own, each at its center, where
+ * a linear filter gives it alone.  Those past an edge are as the sampler wraps
+ * them, and for a cube of the next face.
+ */
+static nir_def *
+gather_texel(nir_builder *b, const nir_tex_instr *tg4, nir_def *coord)
+{
+   nir_tex_instr *tex = nir_tex_instr_create(b->shader, tg4->num_srcs + 1);
+   uint32_t n = 0;
+
+   tex->op = nir_texop_txl;
+   tex->sampler_dim = tg4->sampler_dim;
+   tex->is_array = tg4->is_array;
+   tex->is_shadow = tg4->is_shadow;
+   tex->is_new_style_shadow = tg4->is_new_style_shadow;
+   tex->coord_components = tg4->coord_components;
+   tex->dest_type = tg4->dest_type;
+   tex->texture_index = tg4->texture_index;
+   tex->sampler_index = tg4->sampler_index;
+   tex->texture_non_uniform = tg4->texture_non_uniform;
+   tex->sampler_non_uniform = tg4->sampler_non_uniform;
+   for (uint32_t i = 0; i < tg4->num_srcs; i++) {
+      const nir_tex_src_type type = tg4->src[i].src_type;
+      if (type == nir_tex_src_offset || type == nir_tex_src_lod)
+         continue;
+      tex->src[n++] = nir_tex_src_for_ssa(
+         type, type == nir_tex_src_coord ? coord : tg4->src[i].src.ssa);
+   }
+   tex->src[n++] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_float(b, 0.0f));
+   tex->num_srcs = n;
+   nir_def_init(&tex->instr, &tex->def, nir_tex_instr_dest_size(tex),
+                tg4->def.bit_size);
+   nir_builder_instr_insert(b, &tex->instr);
+
+   return nir_channel(b, &tex->def, tg4->is_shadow ? 0 : tg4->component);
+}
+
+static bool
+lower_gather(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   if (tex->op != nir_texop_tg4)
+      return false;
+
+   b->cursor = nir_before_instr(&tex->instr);
+
+   const int c = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+   const int o = nir_tex_instr_src_index(tex, nir_tex_src_offset);
+   const bool cube = tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
+   nir_def *coord = nir_f2f32(b, tex->src[c].src.ssa);
+   nir_def *size =
+      nir_i2f32(b, nir_trim_vector(b, load_tex_size(b, tex), 2));
+   nir_def *uv, *axis[3] = { NULL };
+
+   if (cube) {
+      /* the largest of them is the face, and the others are on it */
+      nir_def *a = nir_fabs(b, nir_trim_vector(b, coord, 3));
+      nir_def *x = nir_channel(b, coord, 0), *y = nir_channel(b, coord, 1);
+      nir_def *z = nir_channel(b, coord, 2);
+      nir_def *ax = nir_channel(b, a, 0), *ay = nir_channel(b, a, 1);
+      nir_def *az = nir_channel(b, a, 2);
+      axis[2] = nir_iand(b, nir_fge(b, az, ax), nir_fge(b, az, ay));
+      axis[1] = nir_iand(b, nir_inot(b, axis[2]), nir_fge(b, ay, ax));
+      axis[0] = nir_inot(b, nir_ior(b, axis[1], axis[2]));
+
+      nir_def *rma = nir_frcp(
+         b, nir_bcsel(b, axis[2], az, nir_bcsel(b, axis[1], ay, ax)));
+      /* sc and tc of the table of the API */
+      nir_def *sc = nir_bcsel(
+         b, axis[2], nir_fmul(b, x, nir_fsign(b, z)),
+         nir_bcsel(b, axis[1], x, nir_fneg(b, nir_fmul(b, z,
+                                                       nir_fsign(b, x)))));
+      nir_def *tc = nir_bcsel(b, axis[1], nir_fmul(b, z, nir_fsign(b, y)),
+                              nir_fneg(b, y));
+      uv = nir_fadd_imm(
+         b, nir_fmul_imm(b, nir_fmul(b, nir_vec2(b, sc, tc), rma), 0.5f),
+         0.5f);
+   } else {
+      uv = nir_trim_vector(b, coord, 2);
+   }
+
+   const bool rect = tex->sampler_dim == GLSL_SAMPLER_DIM_RECT;
+   nir_def *texel = nir_ffloor(
+      b, nir_fadd_imm(b, rect ? uv : nir_fmul(b, uv, size), -0.5f));
+   nir_def *rsize = nir_frcp(b, size);
+
+   static const int8_t corners[4][2] = { { 0, 1 }, { 1, 1 }, { 1, 0 }, { 0, 0 } };
+   nir_def *texels[4];
+   for (uint32_t i = 0; i < 4; i++) {
+      nir_def *at;
+
+      if (nir_tex_instr_has_explicit_tg4_offsets(tex)) {
+         at = nir_fadd(b, texel, nir_imm_vec2(b, tex->tg4_offsets[i][0] + 0.5f,
+                                              tex->tg4_offsets[i][1] + 0.5f));
+      } else {
+         at = nir_fadd(b, texel, nir_imm_vec2(b, corners[i][0] + 0.5f,
+                                              corners[i][1] + 0.5f));
+         if (o >= 0)
+            at = nir_fadd(b, at, nir_i2f32(b, tex->src[o].src.ssa));
+      }
+      if (!rect)
+         at = nir_fmul(b, at, rsize);
+
+      if (cube) {
+         /* back to a direction: past an edge the other one grows by as much,
+          * which keeps it in the row or the column on the next face
+          */
+         at = nir_fadd_imm(b, nir_fmul_imm(b, at, 2.0f), -1.0f);
+         nir_def *grow = nir_fmax(b, nir_fabs(b, at), nir_imm_float(b, 1.0f));
+         nir_def *s = nir_fmul(b, nir_channel(b, at, 0),
+                               nir_channel(b, grow, 1));
+         nir_def *t = nir_fmul(b, nir_channel(b, at, 1),
+                               nir_channel(b, grow, 0));
+         nir_def *sign = nir_bcsel(
+            b, axis[2], nir_channel(b, coord, 2),
+            nir_bcsel(b, axis[1], nir_channel(b, coord, 1),
+                      nir_channel(b, coord, 0)));
+         nir_def *m = nir_bcsel(b, nir_flt_imm(b, sign, 0.0f),
+                                nir_imm_float(b, -1.0f),
+                                nir_imm_float(b, 1.0f));
+         nir_def *dx = nir_vec3(b, m, nir_fneg(b, t),
+                                nir_fneg(b, nir_fmul(b, s, m)));
+         nir_def *dy = nir_vec3(b, s, m, nir_fmul(b, t, m));
+         nir_def *dz = nir_vec3(b, nir_fmul(b, s, m), nir_fneg(b, t), m);
+         at = nir_bcsel(b, axis[2], dz, nir_bcsel(b, axis[1], dy, dx));
+      }
+      if (tex->is_array) {
+         nir_def *layer = nir_channel(b, coord, tex->coord_components - 1);
+         at = cube ? nir_vec4(b, nir_channel(b, at, 0), nir_channel(b, at, 1),
+                              nir_channel(b, at, 2), layer)
+                   : nir_vec3(b, nir_channel(b, at, 0), nir_channel(b, at, 1),
+                              layer);
+      }
+      texels[i] = gather_texel(b, tex, at);
+   }
+
+   nir_def_replace(&tex->def, nir_vec(b, texels, 4));
+   return true;
+}
+
+bool
+dr_a3xx_nir_lower_gather(nir_shader *nir)
+{
+   return nir_shader_tex_pass(nir, lower_gather, nir_metadata_control_flow,
+                              NULL);
+}
+
 static bool
 is_tex_ms(const nir_tex_instr *tex)
 {
