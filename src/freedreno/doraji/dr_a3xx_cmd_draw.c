@@ -181,6 +181,8 @@ dr_a3xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
    r->active = true;
    r->area = info->renderArea;
    r->layer_count = info->layerCount;
+   r->view_mask = info->viewMask;
+   r->view = r->view_mask ? ffs(r->view_mask) - 1 : 0;
    r->samples = VK_SAMPLE_COUNT_1_BIT;
    r->no_attachments = true;
 
@@ -934,7 +936,7 @@ dr_a3xx_draw_state(struct dr_cmd_buffer *cmd, bool indexed)
 static void
 dr_a3xx_emit_vs_params(struct dr_cs *cs, const struct ir3_shader_variant *vs,
                        uint32_t draw_id, uint32_t vertex_base,
-                       uint32_t first_instance, bool indexed)
+                       uint32_t first_instance, bool indexed, uint32_t view)
 {
    const struct ir3_const_allocation *alloc =
       &ir3_const_state(vs)->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS];
@@ -947,6 +949,7 @@ dr_a3xx_emit_vs_params(struct dr_cs *cs, const struct ir3_shader_variant *vs,
    params[IR3_DP_VS(vtxid_base)] = vertex_base;
    params[IR3_DP_VS(instid_base)] = first_instance;
    params[IR3_DP_VS(is_indexed_draw)] = indexed ? ~0u : 0;
+   params[IR3_DP_VS(view_index)] = view;
    dr_a3xx_emit_consts(cs, MESA_SHADER_VERTEX, alloc->offset_vec4,
                        MIN2(2, vs->constlen - alloc->offset_vec4) * 4, params);
 }
@@ -972,9 +975,9 @@ dr_a3xx_draw_initiator(const struct dr_cmd_buffer *cmd,
 }
 
 static void
-dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
-             uint32_t instances, uint32_t first, int32_t vertex_offset,
-             uint32_t first_instance, uint32_t draw_id)
+dr_a3xx_draw_view(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
+                  uint32_t instances, uint32_t first, int32_t vertex_offset,
+                  uint32_t first_instance, uint32_t draw_id)
 {
    struct dr_cs *cs = &cmd->cs;
 
@@ -995,7 +998,8 @@ dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
       const uint32_t n = MIN2(instances - done, DR_A3XX_DRAW_INSTANCES);
 
       dr_a3xx_emit_vs_params(cs, vs, draw_id, vertex_base,
-                             first_instance + done, indexed);
+                             first_instance + done, indexed,
+                             cmd->state.render.view);
 
       dr_cs_pkt0(cs, REG_A3XX_VFD_INDEX_MIN, 4);
       dr_cs_emit(cs, 0);
@@ -1018,8 +1022,8 @@ dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
  * instances in parts. TODO: more than 4096 of them
  */
 static void
-dr_a3xx_draw_indirect(struct dr_cmd_buffer *cmd, bool indexed, uint32_t src,
-                      uint32_t draw_count, uint32_t stride)
+dr_a3xx_draw_indirect_view(struct dr_cmd_buffer *cmd, bool indexed,
+                           uint32_t src, uint32_t draw_count, uint32_t stride)
 {
    struct dr_cs *cs = &cmd->cs;
    const uint32_t chunks = DR_A3XX_DRAW_IB_CHUNKS;
@@ -1081,11 +1085,13 @@ dr_a3xx_draw_indirect(struct dr_cmd_buffer *cmd, bool indexed, uint32_t src,
             CP_LOAD_STATE_0_NUM_UNIT(params_vec4 * 2);
          ib[i].params_hdr[2] = CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS);
          ib[i].params[IR3_DP_VS(draw_id)] = i / chunks;
-         if (params_vec4 == 2)
+         if (params_vec4 == 2) {
             ib[i].params[IR3_DP_VS(is_indexed_draw)] = indexed ? ~0u : 0;
-         else
+            ib[i].params[IR3_DP_VS(view_index)] = cmd->state.render.view;
+         } else {
             for (uint32_t j = 4; j < 8; j++)
                ib[i].params[j] = CP_TYPE2_PKT;
+         }
       }
    }
 
@@ -1099,6 +1105,53 @@ dr_a3xx_draw_indirect(struct dr_cmd_buffer *cmd, bool indexed, uint32_t src,
       dr_cs_reserve(cs, 1);
       dr_cs_emit(cs, CP_TYPE2_PKT);
    }
+}
+
+/* The views a draw is for, the one the targets are at first: a3xx has no
+ * multiview, so a draw is one draw for each
+ */
+static uint32_t
+dr_a3xx_next_view(struct dr_cmd_buffer *cmd, uint32_t *views)
+{
+   const uint32_t at = cmd->state.render.view;
+   const uint32_t view = *views & BITFIELD_BIT(at) ? at : ffs(*views) - 1;
+
+   *views &= ~BITFIELD_BIT(view);
+   return view;
+}
+
+static void
+dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
+             uint32_t instances, uint32_t first, int32_t vertex_offset,
+             uint32_t first_instance, uint32_t draw_id)
+{
+   uint32_t views = cmd->state.render.view_mask;
+
+   do {
+      if (views) {
+         const uint32_t view = dr_a3xx_next_view(cmd, &views);
+         if (view != cmd->state.render.view)
+            dr_a3xx_cmd_set_layer(cmd, view);
+      }
+      dr_a3xx_draw_view(cmd, indexed, count, instances, first, vertex_offset,
+                        first_instance, draw_id);
+   } while (views);
+}
+
+static void
+dr_a3xx_draw_indirect(struct dr_cmd_buffer *cmd, bool indexed, uint32_t src,
+                      uint32_t draw_count, uint32_t stride)
+{
+   uint32_t views = cmd->state.render.view_mask;
+
+   do {
+      if (views) {
+         const uint32_t view = dr_a3xx_next_view(cmd, &views);
+         if (view != cmd->state.render.view)
+            dr_a3xx_cmd_set_layer(cmd, view);
+      }
+      dr_a3xx_draw_indirect_view(cmd, indexed, src, draw_count, stride);
+   } while (views);
 }
 
 VKAPI_ATTR void VKAPI_CALL
