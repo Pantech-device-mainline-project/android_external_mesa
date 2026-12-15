@@ -520,8 +520,7 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    const uint32_t storage_dw =
       ssbos * DR_A3XX_SSBO_DW + images * DR_A3XX_IMAGE_DW;
    const bool check_ubos =
-      a3xx && info->stage == MESA_SHADER_COMPUTE &&
-      shader->slots.count[DR_SLOT_UBO] && info->robustness &&
+      a3xx && shader->slots.count[DR_SLOT_UBO] && info->robustness &&
       info->robustness->uniform_buffers !=
          VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT;
    if (a3xx && (storage_dw || check_ubos)) {

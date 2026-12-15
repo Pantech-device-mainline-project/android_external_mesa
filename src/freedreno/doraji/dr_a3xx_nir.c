@@ -275,8 +275,8 @@ dr_a3xx_nir_lower_images(nir_shader *nir, uint32_t table_dword)
 }
 
 /* The loads of the uniform buffers give zero past a buffer, the size of which
- * is at size_dword of the constants.  Of compute shaders, which have no range
- * of a uniform buffer in the constants.
+ * is at size_dword of the constants.  Those of a known range are left alone in
+ * the graphics stages, which have them in the constants.
  */
 static bool
 check_ubo(nir_builder *b, nir_intrinsic_instr *intr, void *data)
@@ -284,6 +284,10 @@ check_ubo(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    const uint32_t size_dword = *(const uint32_t *)data;
 
    if (intr->intrinsic != nir_intrinsic_load_ubo)
+      return false;
+
+   if (b->shader->info.stage != MESA_SHADER_COMPUTE &&
+       nir_intrinsic_range(intr) != ~0u)
       return false;
 
    const unsigned bytes = intr->def.num_components * intr->def.bit_size / 8;
