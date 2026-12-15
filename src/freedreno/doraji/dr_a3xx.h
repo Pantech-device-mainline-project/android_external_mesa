@@ -111,6 +111,25 @@ struct dr_a3xx_patch_draw {
    uint32_t index_bytes;
 };
 
+/* A query in its pool: the RB writes 16 counters at a time, of which each
+ * fourth has the samples that passed
+ */
+struct dr_a3xx_query_slot {
+   uint32_t available;
+   uint32_t pad[15];
+   uint64_t start[16];
+   uint64_t stop[16];
+};
+
+/* what the shader that copies their results is given */
+struct dr_a3xx_copy_query {
+   uint32_t src;
+   uint32_t dst;
+   uint32_t stride;
+   uint32_t count;
+   uint32_t flags; /* VkQueryResultFlags */
+};
+
 /* dr_a3xx_cmd_buffer.c */
 void dr_a3xx_emit_flush_all(struct dr_cs *cs);
 void dr_a3xx_mem_write(struct dr_cs *cs, uint64_t iova, const uint32_t *data,
@@ -151,6 +170,9 @@ void dr_a3xx_meta_patch_dispatch(struct dr_cmd_buffer *cmd, uint32_t src,
 
 void dr_a3xx_meta_patch_draw(struct dr_cmd_buffer *cmd, bool indexed,
                              const struct dr_a3xx_patch_draw *args);
+
+void dr_a3xx_meta_copy_queries(struct dr_cmd_buffer *cmd,
+                               const struct dr_a3xx_copy_query *args);
 
 /* dr_a3xx_nir.c */
 bool dr_a3xx_nir_lower_global(struct nir_shader *nir);

@@ -710,6 +710,7 @@ dr_a3xx_limit_properties(struct vk_properties *props)
       VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
    props->sampledImageIntegerSampleCounts = VK_SAMPLE_COUNT_1_BIT;
    props->storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+   props->timestampComputeAndGraphics = false;
    /* as the OpenCL blob with a barrier */
    props->maxComputeWorkGroupInvocations = 256;
    for (uint32_t i = 0; i < 3; i++) {
@@ -949,7 +950,7 @@ dr_GetPhysicalDeviceQueueFamilyProperties2(
          p->queueFamilyProperties = (VkQueueFamilyProperties) {
             .queueFlags = flags[i],
             .queueCount = i == 0 ? DR_GRAPHICS_QUEUES : 1,
-            .timestampValidBits = 48,
+            .timestampValidBits = pdev->info->chip == 3 ? 0 : 48,
             .minImageTransferGranularity = { 1, 1, 1 },
          };
 

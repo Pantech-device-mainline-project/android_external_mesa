@@ -34,6 +34,7 @@ enum dr_a3xx_meta_key {
    DR_A3XX_META_FILL = DR_A3XX_META_COPY + (1 << 5),
    DR_A3XX_META_PATCH_DRAW = DR_A3XX_META_FILL + 8,
    DR_A3XX_META_PATCH_DRAW_INDEXED,
+   DR_A3XX_META_COPY_QUERIES,
 };
 
 /* Units of memory, stride bytes from one to the next, in rows and slices:
@@ -66,6 +67,7 @@ struct dr_a3xx_fill {
 /* the workgroups of the copies and of the fills */
 #define DR_A3XX_RECT_WG_WIDTH  16
 #define DR_A3XX_RECT_WG_HEIGHT 4
+#define DR_A3XX_COPY_QUERIES_WG 16
 
 struct dr_a3xx_patch_dispatch {
    uint32_t src;
@@ -257,6 +259,76 @@ build_patch_draw(bool indexed)
    return b->shader;
 }
 
+/* An invocation for each query, as vkCmdCopyQueryPoolResults(): the results
+ * in 32 bits, which the samples of a query do not reach
+ */
+static nir_shader *
+build_copy_queries(void)
+{
+   nir_builder builder = nir_builder_init_simple_shader(
+      MESA_SHADER_COMPUTE, NULL, "dr-a3xx-copy-queries");
+   nir_builder *b = &builder;
+
+   b->shader->info.workgroup_size[0] = DR_A3XX_COPY_QUERIES_WG;
+   b->shader->info.workgroup_size[1] = 1;
+   b->shader->info.workgroup_size[2] = 1;
+
+#define PUSH(field)                                                         \
+   nir_load_push_constant(                                                  \
+      b, 1, 32, nir_imm_int(b, offsetof(struct dr_a3xx_copy_query, field)), \
+      .range = sizeof(struct dr_a3xx_copy_query))
+#define LOAD(field)                                                         \
+   nir_load_global(                                                         \
+      b, 1, 32,                                                             \
+      nir_iadd_imm(b, src, offsetof(struct dr_a3xx_query_slot, field)),     \
+      .align_mul = 4)
+
+   nir_def *id = nir_channel(b, nir_load_global_invocation_id(b, 32), 0);
+   nir_push_if(b, nir_ult(b, id, PUSH(count)));
+
+   nir_def *src = nir_iadd(b, PUSH(src),
+                           nir_imul_imm(b, id,
+                                        sizeof(struct dr_a3xx_query_slot)));
+   nir_def *dst = nir_iadd(b, PUSH(dst), nir_imul(b, id, PUSH(stride)));
+   nir_def *flags = PUSH(flags), *zero = nir_imm_int(b, 0);
+   nir_def *available = LOAD(available);
+   nir_def *is64 = nir_test_mask(b, flags, VK_QUERY_RESULT_64_BIT);
+   nir_def *result = zero;
+
+   for (uint32_t c = 0; c < 16; c += 4)
+      result = nir_iadd(b, result, nir_isub(b, LOAD(stop[c]), LOAD(start[c])));
+   result = nir_bcsel(b, nir_ine_imm(b, available, 0), result, zero);
+
+   nir_push_if(b, nir_ior(b, nir_ine_imm(b, available, 0),
+                          nir_test_mask(b, flags,
+                                        VK_QUERY_RESULT_PARTIAL_BIT)));
+   {
+      nir_store_global(b, result, dst, .align_mul = 4);
+      nir_push_if(b, is64);
+      nir_store_global(b, zero, nir_iadd_imm(b, dst, 4), .align_mul = 4);
+      nir_pop_if(b, NULL);
+   }
+   nir_pop_if(b, NULL);
+
+   nir_push_if(b, nir_test_mask(b, flags,
+                                VK_QUERY_RESULT_WITH_AVAILABILITY_BIT));
+   {
+      nir_def *at = nir_iadd(b, dst, nir_bcsel(b, is64, nir_imm_int(b, 8),
+                                               nir_imm_int(b, 4)));
+      nir_store_global(b, available, at, .align_mul = 4);
+      nir_push_if(b, is64);
+      nir_store_global(b, zero, nir_iadd_imm(b, at, 4), .align_mul = 4);
+      nir_pop_if(b, NULL);
+   }
+   nir_pop_if(b, NULL);
+
+   nir_pop_if(b, NULL);
+#undef LOAD
+#undef PUSH
+
+   return b->shader;
+}
+
 static nir_def *
 load_push(nir_builder *b, uint32_t offset, uint32_t comps)
 {
@@ -343,6 +415,8 @@ build_meta(uint32_t key)
 {
    if (key == DR_A3XX_META_PATCH_DISPATCH)
       return build_patch_dispatch();
+   if (key == DR_A3XX_META_COPY_QUERIES)
+      return build_copy_queries();
    if (key == DR_A3XX_META_PATCH_DRAW ||
        key == DR_A3XX_META_PATCH_DRAW_INDEXED)
       return build_patch_draw(key == DR_A3XX_META_PATCH_DRAW_INDEXED);
@@ -435,6 +509,19 @@ dr_a3xx_meta_patch_dispatch(struct dr_cmd_buffer *cmd, uint32_t src,
 
    /* out of UCHE before the CP reads it */
    dr_a3xx_emit_flush_all(&cmd->cs);
+}
+
+void
+dr_a3xx_meta_copy_queries(struct dr_cmd_buffer *cmd,
+                          const struct dr_a3xx_copy_query *args)
+{
+   struct dr_a3xx_meta_save save;
+
+   dr_a3xx_meta_begin(cmd, &save);
+   dr_a3xx_meta_dispatch(cmd, DR_A3XX_META_COPY_QUERIES, args, sizeof(*args),
+                         DIV_ROUND_UP(args->count, DR_A3XX_COPY_QUERIES_WG), 1,
+                         1);
+   dr_a3xx_meta_end(cmd, &save);
 }
 
 /* The draws of args->ib: the state of the dispatch is left to the caller to

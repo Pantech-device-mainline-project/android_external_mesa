@@ -24,6 +24,7 @@ libdr_files = files(
   'dr_a3xx_formats.c',
   'dr_a3xx_image.c',
   'dr_a3xx_nir.c',
+  'dr_a3xx_query.c',
   'dr_blit.c',
   'dr_bo.c',
   'dr_buffer.c',
