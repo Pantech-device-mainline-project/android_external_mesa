@@ -374,9 +374,33 @@ dr_a3xx_get_format_features(enum pipe_format format,
    const struct util_format_description *desc = util_format_description(format);
 
    *linear = *optimal = *buffer = 0;
-   if (format == PIPE_FORMAT_NONE || !desc ||
-       util_format_is_depth_or_stencil(format))
+   if (format == PIPE_FORMAT_NONE || !desc)
       return;
+
+   switch (format) {
+   case PIPE_FORMAT_Z16_UNORM:
+   case PIPE_FORMAT_Z24X8_UNORM:
+   case PIPE_FORMAT_Z24_UNORM_S8_UINT:
+      *optimal = VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT |
+                 VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT |
+                 VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT |
+                 VK_FORMAT_FEATURE_2_BLIT_SRC_BIT |
+                 VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT |
+                 VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
+      return;
+   case PIPE_FORMAT_Z32_FLOAT:
+      /* the RB has it as a fixed point in memory */
+      *optimal = VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT |
+                 VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT |
+                 VK_FORMAT_FEATURE_2_BLIT_SRC_BIT |
+                 VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT |
+                 VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
+      return;
+   default:
+      if (util_format_is_depth_or_stencil(format))
+         return;
+      break;
+   }
 
    const bool integer = util_format_is_pure_integer(format);
    const bool texture = dr_a3xx_pipe2tex(format) != TFMT_NONE;

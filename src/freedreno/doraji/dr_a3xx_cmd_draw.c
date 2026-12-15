@@ -6,7 +6,7 @@
 /* The draws of a3xx, to system memory: the state as gallium has it
  * (fd3_emit.c, fd3_program.c, fd3_gmem.c)
  *
- * TODO: depth and stencil, GMEM, queries, secondaries, multiview
+ * TODO: GMEM, queries, secondaries, multiview
  */
 
 #include "dr_a3xx.h"
@@ -67,6 +67,19 @@ dr_a3xx_emit_draw_init(struct dr_cs *cs)
    dr_a3xx_wfi(cs);
 }
 
+static enum adreno_rb_depth_format
+dr_a3xx_depth_format(enum pipe_format format)
+{
+   switch (format) {
+   case PIPE_FORMAT_Z16_UNORM:
+      return DEPTHX_16;
+   case PIPE_FORMAT_Z32_FLOAT:
+      return DEPTHX_32;
+   default:
+      return DEPTHX_24_8;
+   }
+}
+
 static void
 dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
 {
@@ -82,7 +95,7 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
    for (uint32_t i = 0; i < DR_A3XX_MAX_RTS; i++) {
       const struct dr_image_view *view =
          i < r->color_count ? r->color[i] : NULL;
-      uint32_t info = A3XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB_R5G6B5_UNORM);
+      uint32_t buf_info = A3XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB_R5G6B5_UNORM);
       uint32_t base = 0, output = 0;
 
       if (view) {
@@ -96,7 +109,7 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
          const uint32_t buf_pitch =
             fdl_pitch(layout, level) * (layout->tile_mode ? 4 : 1);
 
-         info =
+         buf_info =
             A3XX_RB_MRT_BUF_INFO_COLOR_FORMAT(dr_a3xx_pipe2color(format)) |
             A3XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(layout->tile_mode) |
             A3XX_RB_MRT_BUF_INFO_COLOR_BUF_PITCH(buf_pitch) |
@@ -109,7 +122,7 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
       }
 
       dr_cs_pkt0(cs, REG_A3XX_RB_MRT_BUF_INFO(i), 2);
-      dr_cs_emit(cs, info);
+      dr_cs_emit(cs, buf_info);
       dr_cs_emit(cs, A3XX_RB_MRT_BUF_BASE_COLOR_BUF_BASE(base));
       dr_cs_reg0(cs, REG_A3XX_SP_FS_IMAGE_OUTPUT_REG(i), output);
    }
@@ -125,12 +138,23 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
               A3XX_RB_MODE_CONTROL_MARB_CACHE_SPLIT_MODE |
               A3XX_RB_MODE_CONTROL_MRT(MAX2(1, r->color_count) - 1));
 
-   /* TODO: depth and stencil */
+   const struct dr_image_view *zs = r->depth ? r->depth : r->stencil;
+   uint32_t info = 0, pitch = 0;
+   if (zs) {
+      const struct dr_image *image =
+         container_of(zs->vk.image, struct dr_image, vk);
+      const uint32_t level = zs->vk.base_mip_level;
+
+      info = A3XX_RB_DEPTH_INFO_DEPTH_FORMAT(
+                dr_a3xx_depth_format(image->layout[0].format)) |
+             A3XX_RB_DEPTH_INFO_DEPTH_BASE(dr_image_iova(
+                image, level, zs->vk.base_array_layer + r->view));
+      pitch = fdl_pitch(&image->layout[0], level);
+   }
    dr_cs_pkt0(cs, REG_A3XX_RB_DEPTH_INFO, 2);
-   dr_cs_emit(cs, 0);
-   dr_cs_emit(cs, 0);
-   dr_cs_reg0(cs, REG_A3XX_RB_STENCIL_CONTROL, 0);
-   dr_cs_pkt0(cs, REG_A3XX_RB_STENCILREFMASK, 2);
+   dr_cs_emit(cs, info);
+   dr_cs_emit(cs, A3XX_RB_DEPTH_PITCH(pitch));
+   dr_cs_pkt0(cs, REG_A3XX_RB_STENCIL_INFO, 2);
    dr_cs_emit(cs, 0);
    dr_cs_emit(cs, 0);
 
@@ -168,6 +192,24 @@ dr_a3xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
          continue;
       r->color[i] = view;
       r->color_format[i] = view->vk.format;
+      r->samples = view->vk.image->samples;
+      r->no_attachments = false;
+   }
+
+   for (uint32_t i = 0; i < 2; i++) {
+      const VkRenderingAttachmentInfo *att =
+         i ? info->pStencilAttachment : info->pDepthAttachment;
+      VK_FROM_HANDLE(dr_image_view, view, att ? att->imageView : VK_NULL_HANDLE);
+
+      if (!view)
+         continue;
+      if (i) {
+         r->stencil = view;
+         r->stencil_format = view->vk.format;
+      } else {
+         r->depth = view;
+         r->depth_format = view->vk.format;
+      }
       r->samples = view->vk.image->samples;
       r->no_attachments = false;
    }
@@ -620,11 +662,19 @@ dr_a3xx_emit_rasterizer(struct dr_cmd_buffer *cmd,
                   A3XX_GRAS_SU_POINT_MINMAX_MAX(vs->writes_psize ? 4092.0f
                                                                  : 1.0f));
    dr_cs_emit(cs, A3XX_GRAS_SU_POINT_SIZE(1.0f));
+   /* in units of 24 bits whatever the depth buffer is, all of the range at
+    * most
+    */
+   float units = dyn->rs.depth_bias.constant_factor;
+   if (cmd->state.render.depth_format == VK_FORMAT_D16_UNORM)
+      units *= 256.0f;
+   units = CLAMP(units, -16777216.0f, 16777216.0f);
+
    dr_cs_pkt0(cs, REG_A3XX_GRAS_SU_POLY_OFFSET_SCALE, 2);
    dr_cs_emit(cs, A3XX_GRAS_SU_POLY_OFFSET_SCALE_VAL(
                      dyn->rs.depth_bias.slope_factor));
    dr_cs_emit(cs, A3XX_GRAS_SU_POLY_OFFSET_OFFSET(
-                     dyn->rs.depth_bias.constant_factor * 2.0f));
+                     units));
 
    const uint32_t coord = ir3_find_sysval_regid(fs, SYSTEM_VALUE_FRAG_COORD);
 #define IJ(sysval, bit)                                                        \
@@ -684,8 +734,16 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
    const struct vk_dynamic_graphics_state *dyn =
       &cmd->vk.dynamic_graphics_state;
    const struct dr_render_state *r = &cmd->state.render;
+   const struct dr_image_view *zs = r->depth ? r->depth : r->stencil;
    struct dr_cs *cs = &cmd->cs;
    uint32_t pitch = 0;
+
+   if (zs) {
+      const struct dr_image *image =
+         container_of(zs->vk.image, struct dr_image, vk);
+      pitch = fdl_pitch(&image->layout[0], zs->vk.base_mip_level) /
+              image->layout[0].cpp;
+   }
 
    for (uint32_t i = 0; i < DR_A3XX_MAX_RTS; i++) {
       const struct vk_color_blend_attachment_state *att =
@@ -759,16 +817,64 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
                    A3XX_RB_RENDER_CONTROL_DUAL_COLOR_IN_ENABLE) |
               COND(dyn->ms.alpha_to_coverage_enable,
                    A3XX_RB_RENDER_CONTROL_ALPHA_TO_COVERAGE));
-   dr_cs_reg0(cs, REG_A3XX_RB_DEPTH_CONTROL,
-              COND(fs->writes_pos, A3XX_RB_DEPTH_CONTROL_FRAG_WRITES_Z) |
-              COND(fs->writes_pos || fs->no_earlyz || fs->has_kill,
-                   A3XX_RB_DEPTH_CONTROL_EARLY_Z_DISABLE));
 
    const float *bc = dyn->cb.blend_constants;
    dr_cs_pkt0(cs, REG_A3XX_RB_BLEND_RED, 4);
    for (uint32_t i = 0; i < 4; i++) {
       dr_cs_emit(cs, A3XX_RB_BLEND_RED_UINT(CLAMP(bc[i], 0.f, 1.f) * 0xff) |
                      A3XX_RB_BLEND_RED_FLOAT(bc[i]));
+   }
+}
+
+static void
+dr_a3xx_emit_depth_stencil(struct dr_cmd_buffer *cmd,
+                           const struct ir3_shader_variant *fs)
+{
+   const struct vk_dynamic_graphics_state *dyn =
+      &cmd->vk.dynamic_graphics_state;
+   const struct dr_render_state *r = &cmd->state.render;
+   const bool depth = r->depth && dyn->ds.depth.test_enable;
+   const bool stencil = r->stencil && dyn->ds.stencil.test_enable;
+   const struct vk_stencil_test_face_state *faces[2] = {
+      &dyn->ds.stencil.front, &dyn->ds.stencil.back,
+   };
+   struct dr_cs *cs = &cmd->cs;
+
+   /* VkCompareOp is in the order of adreno_compare_func */
+   dr_cs_reg0(cs, REG_A3XX_RB_DEPTH_CONTROL,
+              A3XX_RB_DEPTH_CONTROL_ZFUNC(dyn->ds.depth.compare_op) |
+              COND(depth, A3XX_RB_DEPTH_CONTROL_Z_TEST_ENABLE |
+                          A3XX_RB_DEPTH_CONTROL_Z_READ_ENABLE) |
+              COND(depth && dyn->ds.depth.write_enable,
+                   A3XX_RB_DEPTH_CONTROL_Z_WRITE_ENABLE) |
+              COND(dyn->rs.depth_clamp_enable,
+                   A3XX_RB_DEPTH_CONTROL_Z_CLAMP_ENABLE) |
+              COND(fs->writes_pos, A3XX_RB_DEPTH_CONTROL_FRAG_WRITES_Z) |
+              COND(fs->writes_pos || fs->no_earlyz || fs->has_kill,
+                   A3XX_RB_DEPTH_CONTROL_EARLY_Z_DISABLE));
+
+   /* as is VkStencilOp in that of adreno_stencil_op */
+   dr_cs_reg0(cs, REG_A3XX_RB_STENCIL_CONTROL,
+              !stencil ? 0 :
+              A3XX_RB_STENCIL_CONTROL_STENCIL_READ |
+              A3XX_RB_STENCIL_CONTROL_STENCIL_ENABLE |
+              A3XX_RB_STENCIL_CONTROL_STENCIL_ENABLE_BF |
+              A3XX_RB_STENCIL_CONTROL_FUNC(faces[0]->op.compare) |
+              A3XX_RB_STENCIL_CONTROL_FAIL(faces[0]->op.fail) |
+              A3XX_RB_STENCIL_CONTROL_ZPASS(faces[0]->op.pass) |
+              A3XX_RB_STENCIL_CONTROL_ZFAIL(faces[0]->op.depth_fail) |
+              A3XX_RB_STENCIL_CONTROL_FUNC_BF(faces[1]->op.compare) |
+              A3XX_RB_STENCIL_CONTROL_FAIL_BF(faces[1]->op.fail) |
+              A3XX_RB_STENCIL_CONTROL_ZPASS_BF(faces[1]->op.pass) |
+              A3XX_RB_STENCIL_CONTROL_ZFAIL_BF(faces[1]->op.depth_fail));
+   dr_cs_pkt0(cs, REG_A3XX_RB_STENCILREFMASK, 2);
+   for (uint32_t i = 0; i < 2; i++) {
+      dr_cs_emit(cs, !stencil ? 0 :
+                 0xff000000 |
+                 A3XX_RB_STENCILREFMASK_STENCILREF(faces[i]->reference) |
+                 A3XX_RB_STENCILREFMASK_STENCILMASK(faces[i]->compare_mask) |
+                 A3XX_RB_STENCILREFMASK_STENCILWRITEMASK(
+                    faces[i]->write_mask));
    }
 }
 
@@ -792,6 +898,7 @@ dr_a3xx_draw_state(struct dr_cmd_buffer *cmd, bool indexed)
    dr_a3xx_setup_stages(cmd, &vs, &fs);
 
    dr_a3xx_emit_blend(cmd, fs.v);
+   dr_a3xx_emit_depth_stencil(cmd, fs.v);
    dr_a3xx_emit_rasterizer(cmd, vs.v, fs.v, indexed);
    dr_a3xx_emit_viewport_scissor(cmd);
    dr_a3xx_emit_program(cmd, &vs, &fs);
