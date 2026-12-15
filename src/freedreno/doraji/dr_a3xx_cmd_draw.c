@@ -685,9 +685,12 @@ dr_a3xx_emit_rasterizer(struct dr_cmd_buffer *cmd,
       units *= 256.0f;
    units = CLAMP(units, -16777216.0f, 16777216.0f);
 
+   /* the field is in 64ths of what it is defined as */
+   const float slope = dyn->rs.depth_bias.slope_factor / 64.0f;
+
    dr_cs_pkt0(cs, REG_A3XX_GRAS_SU_POLY_OFFSET_SCALE, 2);
    dr_cs_emit(cs, A3XX_GRAS_SU_POLY_OFFSET_SCALE_VAL(
-                     dyn->rs.depth_bias.slope_factor));
+                     CLAMP(slope, -7.999f, 7.999f)));
    dr_cs_emit(cs, A3XX_GRAS_SU_POLY_OFFSET_OFFSET(
                      units));
 
@@ -821,7 +824,8 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
    dr_cs_reg0(cs, REG_A3XX_RB_MSAA_CONTROL,
               A3XX_RB_MSAA_CONTROL_DISABLE |
               A3XX_RB_MSAA_CONTROL_SAMPLES(MSAA_ONE) |
-              A3XX_RB_MSAA_CONTROL_SAMPLE_MASK(dyn->ms.sample_mask & 0xffff));
+              A3XX_RB_MSAA_CONTROL_SAMPLE_MASK(
+                 dyn->ms.sample_mask & 1 ? 0xffff : 0));
    dr_cs_reg0(cs, REG_A3XX_RB_RENDER_CONTROL,
               A3XX_RB_RENDER_CONTROL_BIN_WIDTH(pitch) |
               COND(fs->frag_face, A3XX_RB_RENDER_CONTROL_FACENESS) |
