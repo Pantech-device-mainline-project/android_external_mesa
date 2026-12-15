@@ -161,8 +161,12 @@ dr_queue_init(struct dr_device *dev, struct dr_queue *queue,
       global == VK_QUEUE_GLOBAL_PRIORITY_LOW_KHR ? 3 :
       global == VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR ? 1 :
       global == VK_QUEUE_GLOBAL_PRIORITY_REALTIME_KHR ? 0 : 2;
-   const uint32_t prio =
-      DIV_ROUND_UP((dev->pdev->priority_count - 1) * level, 3);
+   /* with one ring there are only a high, a normal and a low one: rounded up,
+    * the medium was the low one, below what the kernel gives to others
+    */
+   const uint32_t prio = dev->pdev->priority_count <= 3
+      ? (dev->pdev->priority_count - 1) * level / 3
+      : DIV_ROUND_UP((dev->pdev->priority_count - 1) * level, 3);
    if (dr_drm_submitqueue_new(dev->fd, prio, &queue->msm_queue_id)) {
       vk_queue_finish(&queue->vk);
       return vk_errorf(dev, VK_ERROR_INITIALIZATION_FAILED,
