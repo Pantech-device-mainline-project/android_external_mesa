@@ -11,6 +11,7 @@
 #include "dr_a3xx.h"
 
 #include "dr_bo.h"
+#include "dr_buffer.h"
 #include "dr_device.h"
 
 /* Constants past those of the shader for what the hardware writes at the
@@ -92,9 +93,12 @@ dr_a3xx_emit_cs_params(struct dr_cmd_buffer *cmd,
                        (const uint32_t *)&params);
 }
 
+/* indirect is a struct dr_a3xx_dispatch_ib with the groups, 0 when they are
+ * those given
+ */
 static void
 dr_a3xx_dispatch(struct dr_cmd_buffer *cmd, const uint32_t base[3],
-                 const uint32_t groups[3])
+                 const uint32_t groups[3], uint32_t indirect)
 {
    const struct dr_shader *shader = cmd->state.shaders[MESA_SHADER_COMPUTE];
    struct dr_cs *cs = &cmd->cs;
@@ -244,8 +248,19 @@ dr_a3xx_dispatch(struct dr_cmd_buffer *cmd, const uint32_t base[3],
          dr_cs_emit(cs, ((const uint32_t *)v->bin)[i]);
    }
 
-   dr_cs_pkt3(cs, CP_RUN_OPENCL, 1);
-   dr_cs_emit(cs, 0);
+   if (indirect) {
+      /* not fetched before it is written */
+      dr_cs_pkt3(cs, CP_WAIT_FOR_ME, 1);
+      dr_cs_emit(cs, 0);
+      dr_cs_pkt3(cs, CP_INDIRECT_BUFFER_PFD, 2);
+      dr_cs_emit(cs, indirect);
+      dr_cs_emit(cs, sizeof(struct dr_a3xx_dispatch_ib) / 4);
+      dr_cs_reserve(cs, 1);
+      dr_cs_emit(cs, CP_TYPE2_PKT);
+   } else {
+      dr_cs_pkt3(cs, CP_RUN_OPENCL, 1);
+      dr_cs_emit(cs, 0);
+   }
    dr_a3xx_wfi(cs);
 
    /* Out of the compute mode, as downstream ends its dispatches: with it left
@@ -278,5 +293,35 @@ dr_a3xx_CmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX,
    if (!groupCountX || !groupCountY || !groupCountZ)
       return;
 
-   dr_a3xx_dispatch(cmd, base, groups);
+   dr_a3xx_dispatch(cmd, base, groups, 0);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_a3xx_CmdDispatchIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer,
+                            VkDeviceSize offset)
+{
+   VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(dr_buffer, buffer, _buffer);
+   const struct dr_shader *shader = cmd->state.shaders[MESA_SHADER_COMPUTE];
+   const uint32_t none[3] = { 0, 0, 0 };
+   uint64_t iova;
+
+   if (!shader)
+      return;
+
+   struct dr_a3xx_dispatch_ib *ib = dr_cmd_alloc(cmd, sizeof(*ib), 32, &iova);
+   if (!ib)
+      return;
+
+   STATIC_ASSERT(REG_A3XX_HLSQ_CL_NDRANGE_0_REG + 1 + 6 ==
+                 REG_A3XX_HLSQ_CL_CONTROL_0_REG);
+   *ib = (struct dr_a3xx_dispatch_ib) {
+      .size_hdr = pm4_pkt0_hdr(REG_A3XX_HLSQ_CL_NDRANGE_0_REG + 1, 6),
+      .groups_hdr = pm4_pkt0_hdr(REG_A3XX_HLSQ_CL_KERNEL_GROUP(0), 3),
+      .run_hdr = pm4_pkt3_hdr(CP_NOP, 1),
+   };
+
+   dr_a3xx_meta_patch_dispatch(cmd, buffer->iova + offset, iova,
+                               shader->variant->local_size);
+   dr_a3xx_dispatch(cmd, none, none, iova);
 }

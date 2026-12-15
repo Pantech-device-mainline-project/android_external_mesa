@@ -18,7 +18,7 @@
 #define DR_A3XX_MEM_WRITE_MAX_DW 64
 
 /* What the shaders and the RB wrote out to memory, and UCHE dropped */
-static void
+void
 dr_a3xx_emit_flush_all(struct dr_cs *cs)
 {
    dr_a3xx_wfi(cs);
@@ -82,11 +82,8 @@ dr_a3xx_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
    dr_a3xx_emit_flush_all(&cmd->cs);
 }
 
-/* Written by the CP. data is one dword repeated when fill.
- *
- * TODO: the large fills with a dispatch
- */
-static void
+/* Written by the CP. data is one dword repeated when fill. */
+void
 dr_a3xx_mem_write(struct dr_cs *cs, uint64_t iova, const uint32_t *data,
                   uint64_t dwords, bool fill)
 {
@@ -115,17 +112,4 @@ dr_a3xx_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
 
    dr_a3xx_mem_write(&cmd->cs, dst->iova + dstOffset, pData, dataSize / 4,
                      false);
-}
-
-VKAPI_ATTR void VKAPI_CALL
-dr_a3xx_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
-                      VkDeviceSize dstOffset, VkDeviceSize fillSize,
-                      uint32_t data)
-{
-   VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
-   VK_FROM_HANDLE(dr_buffer, dst, dstBuffer);
-
-   const uint64_t size =
-      vk_buffer_range(&dst->vk, dstOffset, fillSize) & ~3ull;
-   dr_a3xx_mem_write(&cmd->cs, dst->iova + dstOffset, &data, size / 4, true);
 }

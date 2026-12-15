@@ -28,6 +28,30 @@ dr_a3xx_wfi(struct dr_cs *cs)
    dr_cs_emit(cs, 0);
 }
 
+/* What of an indirect dispatch comes from the buffer, as packets the CP calls
+ * after a dispatch wrote them
+ */
+struct dr_a3xx_dispatch_ib {
+   uint32_t size_hdr; /* from HLSQ_CL_NDRANGE_1_REG on */
+   struct {
+      uint32_t global;
+      uint32_t offset;
+   } size[3];
+   uint32_t groups_hdr; /* from HLSQ_CL_KERNEL_GROUP on */
+   uint32_t groups[3];
+   uint32_t run_hdr; /* CP_RUN_OPENCL, or CP_NOP without groups */
+   uint32_t run;
+};
+
+/* dr_a3xx_cmd_buffer.c */
+void dr_a3xx_emit_flush_all(struct dr_cs *cs);
+void dr_a3xx_mem_write(struct dr_cs *cs, uint64_t iova, const uint32_t *data,
+                       uint64_t dwords, bool fill);
+
+/* dr_a3xx_cmd_meta.c */
+void dr_a3xx_meta_patch_dispatch(struct dr_cmd_buffer *cmd, uint32_t src,
+                                 uint32_t ib, const uint16_t local[3]);
+
 /* dr_a3xx_nir.c */
 bool dr_a3xx_nir_lower_global(struct nir_shader *nir);
 bool dr_a3xx_nir_check_ubos(struct nir_shader *nir, uint32_t size_dword);
