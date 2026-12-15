@@ -93,6 +93,13 @@ dr_a3xx_emit_ubo_ranges(struct dr_cmd_buffer *cmd,
             in_buffer = MIN2(align(buffer_size - range->start, 16), size);
       }
 
+      /* First: values in the commands, after those from memory, lose what is
+       * from there in the same 8 vec4 (const_upload_unit)
+       */
+      if (in_buffer < size) {
+         dr_a3xx_emit_consts(cs, v->type, (range->offset + in_buffer) / 16,
+                             (size - in_buffer) / 4, NULL);
+      }
       if (in_buffer) {
          dr_cs_pkt3(cs, CP_LOAD_STATE, 2);
          dr_cs_emit(cs, CP_LOAD_STATE_0_DST_OFF(range->offset / 8) |
@@ -101,10 +108,6 @@ dr_a3xx_emit_ubo_ranges(struct dr_cmd_buffer *cmd,
                         CP_LOAD_STATE_0_NUM_UNIT(in_buffer / 8));
          dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS) |
                         CP_LOAD_STATE_1_EXT_SRC_ADDR(va + range->start));
-      }
-      if (in_buffer < size) {
-         dr_a3xx_emit_consts(cs, v->type, (range->offset + in_buffer) / 16,
-                             (size - in_buffer) / 4, NULL);
       }
    }
 }
