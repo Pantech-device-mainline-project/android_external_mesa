@@ -54,6 +54,7 @@ dr_a3xx_get_device_extensions(const struct dr_physical_device *pdev,
       .KHR_maintenance1 = true,
       .KHR_maintenance2 = true,
       .KHR_maintenance3 = true,
+      .KHR_16bit_storage = true,
       .KHR_multiview = true,
       .KHR_relaxed_block_layout = true,
       .KHR_sampler_ycbcr_conversion = true,
@@ -246,15 +247,40 @@ dr_a3xx_get_features(const struct dr_physical_device *pdev,
       .robustBufferAccess = true,
       .fullDrawIndexUint32 = true,
       .independentBlend = true,
+      .sampleRateShading = true,
       .dualSrcBlend = true,
-      .shaderStorageImageExtendedFormats = true,
+      .logicOp = true,
       .multiDrawIndirect = true,
       .drawIndirectFirstInstance = true,
+      .depthClamp = true,
+      .fillModeNonSolid = true,
+      .wideLines = true,
+      .largePoints = true,
+      .alphaToOne = true,
+      .samplerAnisotropy = true,
+      .textureCompressionETC2 = true,
+      .occlusionQueryPrecise = true,
+      .vertexPipelineStoresAndAtomics = true,
+      .fragmentStoresAndAtomics = true,
+      .shaderImageGatherExtended = true,
+      .shaderStorageImageExtendedFormats = true,
+      .shaderUniformBufferArrayDynamicIndexing = true,
+      .shaderSampledImageArrayDynamicIndexing = true,
+      .shaderStorageBufferArrayDynamicIndexing = true,
+      .shaderStorageImageArrayDynamicIndexing = true,
+      .shaderClipDistance = true,
+      .shaderCullDistance = true,
+      .shaderInt16 = true,
+      .inheritedQueries = true,
 
       /* Vulkan 1.1: of multiview, the draws repeated for each view */
       .multiview = true,
+      .storageBuffer16BitAccess = true,
+      .uniformAndStorageBuffer16BitAccess = true,
       .samplerYcbcrConversion = true,
       .shaderDrawParameters = true,
+      .variablePointersStorageBuffer = true,
+      .variablePointers = true,
 
       .globalPriorityQuery = true,
    };
@@ -703,9 +729,6 @@ dr_a3xx_limit_properties(struct vk_properties *props)
    props->maxFragmentInputComponents = 64;
    props->maxVertexInputAttributes = 16;
    props->maxVertexInputBindings = 16;
-   props->maxClipDistances = 0;
-   props->maxCullDistances = 0;
-   props->maxCombinedClipAndCullDistances = 0;
    props->framebufferColorSampleCounts =
    props->framebufferDepthSampleCounts =
    props->framebufferStencilSampleCounts =
@@ -717,6 +740,10 @@ dr_a3xx_limit_properties(struct vk_properties *props)
    props->sampledImageIntegerSampleCounts = VK_SAMPLE_COUNT_1_BIT;
    props->storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT;
    props->timestampComputeAndGraphics = false;
+   /* GRAS_SU_POINT_MINMAX and the half width of GRAS_SU_MODE_CONTROL */
+   props->lineWidthRange[0] = 1.0f;
+   props->lineWidthRange[1] = 8.0f;
+   props->lineWidthGranularity = 0.5f;
    /* the rasterizer has 4 bits below a pixel */
    props->subPixelPrecisionBits = 4;
    /* turned the other way */

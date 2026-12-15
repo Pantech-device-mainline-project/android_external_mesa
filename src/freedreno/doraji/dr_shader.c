@@ -158,6 +158,11 @@ struct dr_compile_state {
     * pixel
     */
    bool msaa;
+   /* a3xx: the clip and the cull distances of the vertex shader, and whether
+    * there is a fragment shader with it
+    */
+   uint8_t clip_count, cull_count;
+   bool has_fs;
 };
 
 static struct dr_compile_state
@@ -233,6 +238,8 @@ dr_shader_destroy(struct vk_device *vk_dev, struct vk_shader *vk_shader,
    }
    if (shader->pvtmem.bo)
       dr_bo_destroy(dev, shader->pvtmem.bo);
+   if (shader->clip_fs)
+      dr_shader_destroy(vk_dev, &shader->clip_fs->vk, alloc);
    ralloc_free(shader->variant);
    vk_shader_free(vk_dev, alloc, vk_shader);
 }
@@ -432,6 +439,33 @@ static VkResult
 dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
                   const struct dr_compile_state *cstate,
                   const VkAllocationCallbacks *alloc,
+                  struct vk_shader **shader_out);
+
+/* The fragment shader of a pipeline that has none, for the clip distances */
+static VkResult
+dr_a3xx_compile_clip_fs(struct dr_device *dev, struct dr_shader *vs,
+                        const struct dr_compile_state *cstate,
+                        const VkAllocationCallbacks *alloc)
+{
+   nir_builder b = nir_builder_init_simple_shader(
+      MESA_SHADER_FRAGMENT, ir3_get_compiler_options(dev->pdev->compiler),
+      "dr_clip_fs");
+   struct vk_shader_compile_info info = {
+      .stage = MESA_SHADER_FRAGMENT,
+      .nir = b.shader,
+   };
+   struct vk_shader *shader;
+   VkResult result = dr_compile_shader(dev, &info, cstate, alloc, &shader);
+
+   if (result == VK_SUCCESS)
+      vs->clip_fs = container_of(shader, struct dr_shader, vk);
+   return result;
+}
+
+static VkResult
+dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
+                  const struct dr_compile_state *cstate,
+                  const VkAllocationCallbacks *alloc,
                   struct vk_shader **shader_out)
 {
    struct ir3_compiler *compiler = dev->pdev->compiler;
@@ -465,6 +499,13 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
       NIR_PASS(_, nir, nir_lower_input_attachments, &ia_options);
    }
    dr_nir_lower_view_index(nir, cstate->multiview);
+
+   const bool a3xx = dev->pdev->info->chip == 3;
+   const bool clips = a3xx && cstate->clip_count + cstate->cull_count;
+   if (clips && info->stage == MESA_SHADER_VERTEX)
+      dr_a3xx_nir_write_clip(nir, cstate->clip_count, cstate->cull_count);
+   else if (clips && info->stage == MESA_SHADER_FRAGMENT)
+      dr_a3xx_nir_clip(nir, cstate->clip_count, cstate->cull_count);
 
    /* sampleShadingEnable: the inputs at the samples, which have the shader
     * run for each
@@ -514,7 +555,6 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    /* a3xx: the addresses of the storage buffers in the constants, and the
     * sizes of the buffers
     */
-   const bool a3xx = dev->pdev->info->chip == 3;
    const uint32_t ssbos = shader->slots.count[DR_SLOT_SSBO];
    const uint32_t images = shader->slots.count[DR_SLOT_IMAGE];
    const uint32_t storage_dw =
@@ -525,9 +565,14 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
          VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT;
    shader->ms_window =
       a3xx && info->stage == MESA_SHADER_FRAGMENT && cstate->msaa;
+   shader->ms_sample =
+      shader->ms_window &&
+      (cstate->sample_shading || dr_a3xx_nir_per_sample(nir));
    shader->ms_sizes = a3xx && dr_a3xx_nir_has_tex_ms(nir);
+   const uint32_t ms_draw_dw =
+      (shader->ms_window ? 2 : 0) + (shader->ms_sample ? 3 : 0);
    const uint32_t ms_dw =
-      (shader->ms_window ? 2 : 0) +
+      ms_draw_dw +
       (shader->ms_sizes ? shader->slots.count[DR_SLOT_TEX] : 0);
    if (a3xx && (storage_dw || ms_dw || check_ubos)) {
       const uint32_t ubos = check_ubos ? shader->slots.count[DR_SLOT_UBO] : 0;
@@ -560,8 +605,7 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
       if (shader->ms_sizes) {
          NIR_PASS(_, nir, dr_a3xx_nir_lower_tex_ms,
                   const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
-                           .offset_vec4 * 4 + storage_dw +
-                     (shader->ms_window ? 2 : 0));
+                           .offset_vec4 * 4 + storage_dw + ms_draw_dw);
       }
       NIR_PASS(_, nir, dr_a3xx_nir_lower_gather);
       NIR_PASS(_, nir, dr_a3xx_nir_lower_tex_buf);
@@ -610,11 +654,17 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    NIR_PASS(_, nir, nir_lower_mem_access_bit_sizes, &mem_options);
 
    ir3_nir_lower_io(nir);
-   if (shader->ms_window) {
-      NIR_PASS(_, nir, dr_a3xx_nir_lower_ms_window,
-               const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
-                        .offset_vec4 * 4 + storage_dw);
-      NIR_PASS(_, nir, dr_a3xx_nir_lower_centroid);
+   if (a3xx && info->stage == MESA_SHADER_FRAGMENT) {
+      const uint32_t dword =
+         const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
+               .offset_vec4 * 4 + storage_dw;
+      const struct dr_a3xx_sample_options sample_options = {
+         .msaa = shader->ms_window,
+         .per_sample = shader->ms_sample,
+         .window_dword = dword,
+         .sample_dword = dword + 2,
+      };
+      NIR_PASS(_, nir, dr_a3xx_nir_lower_samples, &sample_options);
    }
 
    NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_push_constant,
@@ -643,7 +693,7 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    struct ir3_shader *ir3 = ir3_shader_from_nir(compiler, nir, &options);
    const struct ir3_shader_key key = {
       .sw_multiview = cstate->multiview && info->stage == MESA_SHADER_VERTEX,
-      /* see dr_a3xx_nir_lower_centroid() */
+      /* see dr_a3xx_nir_lower_samples() */
       .msaa = cstate->msaa && info->stage == MESA_SHADER_FRAGMENT && !a3xx,
    };
 
@@ -659,6 +709,12 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    result = dr_shader_upload(dev, shader);
    if (result != VK_SUCCESS)
       goto fail;
+
+   if (clips && info->stage == MESA_SHADER_VERTEX && !cstate->has_fs) {
+      result = dr_a3xx_compile_clip_fs(dev, shader, cstate, alloc);
+      if (result != VK_SUCCESS)
+         goto fail;
+   }
 
    *shader_out = &shader->vk;
    return VK_SUCCESS;
@@ -678,7 +734,16 @@ dr_compile(struct vk_device *vk_dev, uint32_t shader_count,
 {
    struct dr_device *dev = container_of(vk_dev, struct dr_device, vk);
    VkResult result = VK_SUCCESS;
-   const struct dr_compile_state cstate = dr_compile_state(state);
+   struct dr_compile_state cstate = dr_compile_state(state);
+
+   for (uint32_t i = 0; i < shader_count; i++) {
+      const struct shader_info *info = &infos[i].nir->info;
+      if (infos[i].stage == MESA_SHADER_VERTEX) {
+         cstate.clip_count = info->clip_distance_array_size;
+         cstate.cull_count = info->cull_distance_array_size;
+      }
+      cstate.has_fs |= infos[i].stage == MESA_SHADER_FRAGMENT;
+   }
 
    for (uint32_t i = 0; i < shader_count; i++) {
       if (result == VK_SUCCESS) {
@@ -718,8 +783,12 @@ dr_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
    blob_write_uint8(blob, shader->reads_input_attachments);
    blob_write_uint8(blob, shader->shared_atomics);
    blob_write_uint8(blob, shader->ms_window);
+   blob_write_uint8(blob, shader->ms_sample);
    blob_write_uint8(blob, shader->ms_sizes);
    dr_variant_write(blob, shader->variant);
+   blob_write_uint8(blob, shader->clip_fs != NULL);
+   if (shader->clip_fs)
+      dr_shader_serialize(vk_dev, &shader->clip_fs->vk, blob);
 
    return !blob->out_of_memory;
 }
@@ -746,6 +815,7 @@ dr_shader_deserialize(struct vk_device *vk_dev, struct blob_reader *blob,
    shader->reads_input_attachments = blob_read_uint8(blob);
    shader->shared_atomics = blob_read_uint8(blob);
    shader->ms_window = blob_read_uint8(blob);
+   shader->ms_sample = blob_read_uint8(blob);
    shader->ms_sizes = blob_read_uint8(blob);
    if (!blob->overrun)
       shader->variant = dr_variant_read(blob, dev->pdev->compiler);
@@ -759,6 +829,15 @@ dr_shader_deserialize(struct vk_device *vk_dev, struct blob_reader *blob,
    result = dr_shader_upload(dev, shader);
    if (result != VK_SUCCESS)
       goto fail;
+
+   if (blob_read_uint8(blob)) {
+      struct vk_shader *clip_fs;
+      result = dr_shader_deserialize(vk_dev, blob, binary_version, alloc,
+                                     &clip_fs);
+      if (result != VK_SUCCESS)
+         goto fail;
+      shader->clip_fs = container_of(clip_fs, struct dr_shader, vk);
+   }
 
    *shader_out = &shader->vk;
    return VK_SUCCESS;

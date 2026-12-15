@@ -132,8 +132,15 @@ struct dr_shader {
     * constants
     */
    bool ms_window;
+   /* one the draws are repeated for each sample for: which one is too */
+   bool ms_sample;
    /* a shader of a3xx that reads samples: the sizes of its textures are too */
    bool ms_sizes;
+
+   /* a vertex shader of a3xx with clip distances and no fragment shader: the
+    * one that clips
+    */
+   struct dr_shader *clip_fs;
 
    /* a fragment shader that reads input attachments, see dr_feedback.c */
    bool reads_input_attachments;

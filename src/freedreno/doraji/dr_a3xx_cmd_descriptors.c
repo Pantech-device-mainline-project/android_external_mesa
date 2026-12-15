@@ -158,7 +158,7 @@ dr_a3xx_emit_buffers(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
    const uint32_t ssbos = shader->slots.count[DR_SLOT_SSBO];
    const uint32_t images = shader->slots.count[DR_SLOT_IMAGE];
    uint32_t table[align(DR_MAX_SSBOS * DR_A3XX_SSBO_DW +
-                        DR_MAX_IMAGES * DR_A3XX_IMAGE_DW + 2 + DR_A3XX_MAX_TEX +
+                        DR_MAX_IMAGES * DR_A3XX_IMAGE_DW + 5 + DR_A3XX_MAX_TEX +
                         DR_MAX_UBOS, 4)];
 
    if (!alloc->size_vec4)
@@ -182,6 +182,13 @@ dr_a3xx_emit_buffers(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
    if (shader->ms_window) {
       *next++ = fui(cmd->state.render.window[0]);
       *next++ = fui(cmd->state.render.window[1]);
+   }
+   if (shader->ms_sample) {
+      float offset[2];
+      dr_a3xx_sample_offset(cmd->state.render.sample, offset);
+      *next++ = cmd->state.render.sample;
+      *next++ = fui(offset[0]);
+      *next++ = fui(offset[1]);
    }
    if (shader->ms_sizes) {
       const uint32_t count = shader->slots.count[DR_SLOT_TEX];

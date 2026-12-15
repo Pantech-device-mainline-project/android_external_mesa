@@ -728,6 +728,78 @@ dr_a3xx_nir_lower_tex_buf(nir_shader *nir)
                               NULL);
 }
 
+/* Where the samples are, in 1/16 of a pixel off its center, see
+ * dr_a3xx_raster_scale()
+ */
+static const int8_t dr_a3xx_samples[4][2] = {
+   { -6, -2 }, { 2, -6 }, { -2, 6 }, { 6, 2 },
+};
+
+void
+dr_a3xx_sample_offset(uint32_t sample, float offset[2])
+{
+   for (uint32_t i = 0; i < 2; i++)
+      offset[i] = dr_a3xx_samples[sample][i] / 16.0f;
+}
+
+/* The coordinates at the center, and what they change by to the next pixel.
+ * Those times 1/w, and 1/w, are linear on the screen.
+ */
+struct barycentric {
+   nir_def *ij;
+   nir_def *center, *dx, *dy;
+};
+
+struct sample_state {
+   struct dr_a3xx_sample_options options;
+   struct barycentric bary[2];
+   nir_def *centroid[2];
+   nir_def *inside;
+};
+
+/* where all of the quad is */
+static const struct barycentric *
+get_barycentric(nir_builder *b, struct sample_state *state, bool linear)
+{
+   struct barycentric *bary = &state->bary[linear];
+
+   if (bary->ij)
+      return bary;
+
+   const nir_cursor cursor = b->cursor;
+   b->cursor = nir_before_impl(b->impl);
+
+   bary->ij = nir_load_barycentric_pixel(
+      b, 32,
+      .interp_mode = linear ? INTERP_MODE_NOPERSPECTIVE : INTERP_MODE_SMOOTH);
+   nir_def *w = linear ? nir_imm_float(b, 1.0f)
+                       : nir_channel(b, nir_load_frag_coord(b), 3);
+   bary->center = nir_vec3(b, nir_fmul(b, nir_channel(b, bary->ij, 0), w),
+                           nir_fmul(b, nir_channel(b, bary->ij, 1), w), w);
+   bary->dx = nir_ddx(b, bary->center);
+   bary->dy = nir_ddy(b, bary->center);
+
+   /* what is at the cursor may be the first instruction */
+   b->cursor = cursor;
+   return bary;
+}
+
+static nir_def *
+barycentric_at(nir_builder *b, const struct barycentric *bary, nir_def *offset)
+{
+   return nir_fadd(
+      b, bary->center,
+      nir_fadd(b, nir_fmul(b, bary->dx, nir_channel(b, offset, 0)),
+               nir_fmul(b, bary->dy, nir_channel(b, offset, 1))));
+}
+
+static nir_def *
+barycentric_ij(nir_builder *b, nir_def *at)
+{
+   return nir_fmul(b, nir_trim_vector(b, at, 2),
+                   nir_frcp(b, nir_channel(b, at, 2)));
+}
+
 /* The least of the coordinates of the three vertices, times the same */
 static nir_def *
 min_barycentric(nir_builder *b, nir_def *ijw)
@@ -738,32 +810,32 @@ min_barycentric(nir_builder *b, nir_def *ijw)
    return nir_fmin(b, nir_fmin(b, i, j), k);
 }
 
+static nir_def *
+imm_sample_offset(nir_builder *b, uint32_t sample)
+{
+   float offset[2];
+
+   dr_a3xx_sample_offset(sample, offset);
+   return nir_imm_vec2(b, offset[0], offset[1]);
+}
+
 /* a3xx gives no coordinates at the centroids, whatever is turned on for them:
  * those at the center if it is in the primitive, or at the sample that is the
- * most inside of it.  The coordinates times 1/w, and 1/w, are linear on the
- * screen.
+ * most inside of it.
  */
 static nir_def *
-build_centroid(nir_builder *b, enum glsl_interp_mode mode)
+get_centroid(nir_builder *b, struct sample_state *state, bool linear)
 {
-   /* in 1/16 of a pixel off its center, see dr_a3xx_raster_scale() */
-   static const int8_t samples[4][2] = {
-      { -6, -2 }, { 2, -6 }, { -2, 6 }, { 6, 2 },
-   };
-   nir_def *ij = nir_load_barycentric_pixel(b, 32, .interp_mode = mode);
-   nir_def *w = mode == INTERP_MODE_NOPERSPECTIVE
-                   ? nir_imm_float(b, 1.0f)
-                   : nir_channel(b, nir_load_frag_coord(b), 3);
-   nir_def *center = nir_vec3(b, nir_fmul(b, nir_channel(b, ij, 0), w),
-                              nir_fmul(b, nir_channel(b, ij, 1), w), w);
-   nir_def *dx = nir_ddx(b, center), *dy = nir_ddy(b, center);
+   if (state->centroid[linear])
+      return state->centroid[linear];
+
+   const struct barycentric *bary = get_barycentric(b, state, linear);
+   const nir_cursor cursor = b->cursor;
    nir_def *best = NULL, *best_inside = NULL;
 
-   for (uint32_t i = 0; i < ARRAY_SIZE(samples); i++) {
-      nir_def *at = nir_fadd(
-         b, center,
-         nir_fadd(b, nir_fmul_imm(b, dx, samples[i][0] / 16.0f),
-                  nir_fmul_imm(b, dy, samples[i][1] / 16.0f)));
+   b->cursor = nir_after_instr(nir_def_instr(bary->dy));
+   for (uint32_t i = 0; i < ARRAY_SIZE(dr_a3xx_samples); i++) {
+      nir_def *at = barycentric_at(b, bary, imm_sample_offset(b, i));
       nir_def *inside = min_barycentric(b, at);
 
       if (!best) {
@@ -776,69 +848,316 @@ build_centroid(nir_builder *b, enum glsl_interp_mode mode)
       best_inside = nir_bcsel(b, better, inside, best_inside);
    }
 
-   best = nir_fmul(b, nir_trim_vector(b, best, 2),
-                   nir_frcp(b, nir_channel(b, best, 2)));
-   return nir_bcsel(b, nir_fge_imm(b, min_barycentric(b, center), 0.0f), ij,
-                    best);
+   state->centroid[linear] =
+      nir_bcsel(b, nir_fge_imm(b, min_barycentric(b, bary->center), 0.0f),
+                bary->ij, barycentric_ij(b, best));
+   b->cursor = cursor;
+   return state->centroid[linear];
+}
+
+/* The samples that are in the primitive, which a3xx does not tell either */
+static nir_def *
+build_sample_mask_in(nir_builder *b, struct sample_state *state)
+{
+   const struct barycentric *bary = get_barycentric(b, state, true);
+   nir_def *mask = nir_imm_int(b, 0);
+
+   for (uint32_t i = 0; i < ARRAY_SIZE(dr_a3xx_samples); i++) {
+      nir_def *at = barycentric_at(b, bary, imm_sample_offset(b, i));
+      mask = nir_bcsel(b, nir_fge_imm(b, min_barycentric(b, at), 0.0f),
+                       nir_ior_imm(b, mask, 1u << i), mask);
+   }
+   /* it is run for one at least */
+   return nir_bcsel(b, nir_ieq_imm(b, mask, 0), nir_imm_int(b, 0xf), mask);
+}
+
+static nir_def *
+load_sample_const(nir_builder *b, const struct sample_state *state,
+                  uint32_t first, uint32_t count)
+{
+   return nir_load_const_ir3(b, count, 32, nir_imm_int(b, 0),
+                             .base = state->options.sample_dword + first);
+}
+
+/* Which sample the draw is for, and where that is off the center */
+static nir_def *
+build_sample_id(nir_builder *b, const struct sample_state *state)
+{
+   return state->options.per_sample ? load_sample_const(b, state, 0, 1)
+                                    : nir_imm_int(b, 0);
+}
+
+static nir_def *
+build_sample_offset(nir_builder *b, const struct sample_state *state)
+{
+   return state->options.per_sample ? load_sample_const(b, state, 1, 2)
+                                    : nir_imm_vec2(b, 0.0f, 0.0f);
+}
+
+static nir_def *
+build_offset_of_sample(nir_builder *b, const struct sample_state *state,
+                       nir_def *sample)
+{
+   nir_def *offset = nir_imm_vec2(b, 0.0f, 0.0f);
+
+   if (!state->options.msaa)
+      return offset;
+
+   for (uint32_t i = 0; i < ARRAY_SIZE(dr_a3xx_samples); i++)
+      offset = nir_bcsel(b, nir_ieq_imm(b, sample, i),
+                         imm_sample_offset(b, i), offset);
+   return offset;
 }
 
 static bool
-lower_centroid(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+lower_samples(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
-   nir_def **centroids = data;
+   struct sample_state *state = data;
+   const struct dr_a3xx_sample_options *options = &state->options;
+   nir_def *result = NULL;
 
-   if (intr->intrinsic != nir_intrinsic_load_barycentric_centroid)
-      return false;
+   b->cursor = nir_before_instr(&intr->instr);
 
-   const bool linear =
-      nir_intrinsic_interp_mode(intr) == INTERP_MODE_NOPERSPECTIVE;
-   if (!centroids[linear]) {
-      /* where all of the quad is */
-      b->cursor = nir_before_impl(b->impl);
-      centroids[linear] = build_centroid(
-         b, linear ? INTERP_MODE_NOPERSPECTIVE : INTERP_MODE_SMOOTH);
+   switch (intr->intrinsic) {
+   case nir_intrinsic_load_sample_id:
+      result = build_sample_id(b, state);
+      break;
+   case nir_intrinsic_load_sample_pos:
+      result = nir_fadd_imm(b, build_sample_offset(b, state), 0.5f);
+      break;
+   case nir_intrinsic_load_sample_pos_from_id:
+      result = nir_fadd_imm(
+         b, build_offset_of_sample(b, state, intr->src[0].ssa), 0.5f);
+      break;
+   case nir_intrinsic_load_sample_mask_in:
+      if (options->per_sample)
+         result = nir_ishl(b, nir_imm_int(b, 1), build_sample_id(b, state));
+      else if (options->msaa)
+         result = build_sample_mask_in(b, state);
+      else
+         result = nir_imm_int(b, 1);
+      break;
+   case nir_intrinsic_load_barycentric_centroid:
+   case nir_intrinsic_load_barycentric_sample:
+   case nir_intrinsic_load_barycentric_at_sample:
+   case nir_intrinsic_load_barycentric_at_offset: {
+      const bool linear =
+         nir_intrinsic_interp_mode(intr) == INTERP_MODE_NOPERSPECTIVE;
+      const bool centroid =
+         intr->intrinsic == nir_intrinsic_load_barycentric_centroid;
+
+      if (intr->intrinsic != nir_intrinsic_load_barycentric_at_offset &&
+          !options->msaa) {
+         result = get_barycentric(b, state, linear)->ij;
+         break;
+      }
+      if (centroid && !options->per_sample) {
+         result = get_centroid(b, state, linear);
+         break;
+      }
+
+      /* run for a sample, the only one it covers is that one */
+      nir_def *offset =
+         intr->intrinsic == nir_intrinsic_load_barycentric_at_offset
+            ? nir_f2f32(b, intr->src[0].ssa) :
+         intr->intrinsic == nir_intrinsic_load_barycentric_at_sample
+            ? build_offset_of_sample(b, state, intr->src[0].ssa)
+            : build_sample_offset(b, state);
+      const struct barycentric *bary = get_barycentric(b, state, linear);
+      result = barycentric_ij(b, barycentric_at(b, bary, offset));
+      break;
    }
-   nir_def_replace(&intr->def, centroids[linear]);
+   case nir_intrinsic_store_output: {
+      if (nir_intrinsic_io_semantics(intr).location != FRAG_RESULT_SAMPLE_MASK)
+         return false;
+
+      nir_def *bit = nir_ishl(b, nir_imm_int(b, 1), build_sample_id(b, state));
+      nir_demote_if(b, nir_ieq_imm(
+         b, nir_iand(b, nir_u2u32(b, intr->src[0].ssa), bit), 0));
+      nir_instr_remove(&intr->instr);
+      return true;
+   }
+   default:
+      return false;
+   }
+
+   nir_def_replace(&intr->def, result->bit_size == intr->def.bit_size
+                                  ? result
+                                  : nir_type_convert(
+                                       b, result, nir_type_float,
+                                       nir_type_float | intr->def.bit_size,
+                                       nir_rounding_mode_undef));
    return true;
 }
 
-bool
-dr_a3xx_nir_lower_centroid(nir_shader *nir)
-{
-   nir_def *centroids[2] = { NULL, NULL };
-
-   return nir_shader_intrinsics_pass(nir, lower_centroid,
-                                     nir_metadata_control_flow, centroids);
-}
-
 /* The place in the targets, not in the part of them that is drawn to, see
- * dr_a3xx_next_window()
+ * dr_a3xx_next_window(), and that of the sample if it is run for each
  */
 static bool
 lower_frag_coord(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
-   const uint32_t dword = *(const uint32_t *)data;
+   const struct sample_state *state = data;
 
    if (intr->intrinsic != nir_intrinsic_load_frag_coord)
       return false;
 
    b->cursor = nir_after_instr(&intr->instr);
    nir_def *coord = &intr->def;
+   if (state->options.per_sample) {
+      nir_def *offset = build_sample_offset(b, state);
+      nir_def *zw = nir_channels(b, coord, 0xc);
+      nir_def *at = nir_fadd(
+         b, zw,
+         nir_fadd(b, nir_fmul(b, nir_ddx(b, zw), nir_channel(b, offset, 0)),
+                  nir_fmul(b, nir_ddy(b, zw), nir_channel(b, offset, 1))));
+      nir_def *xy = nir_fadd(b, nir_trim_vector(b, coord, 2), offset);
+      coord = nir_vec4(b, nir_channel(b, xy, 0), nir_channel(b, xy, 1),
+                       nir_channel(b, at, 0), nir_channel(b, at, 1));
+   }
+   nir_def *window = nir_load_const_ir3(b, 2, 32, nir_imm_int(b, 0),
+                                        .base = state->options.window_dword);
    for (uint32_t c = 0; c < 2; c++) {
-      nir_def *window = nir_load_const_ir3(b, 1, 32, nir_imm_int(b, 0),
-                                           .base = dword + c);
       coord = nir_vector_insert_imm(
-         b, coord, nir_fadd(b, nir_channel(b, &intr->def, c), window), c);
+         b, coord,
+         nir_fadd(b, nir_channel(b, coord, c), nir_channel(b, window, c)), c);
    }
    nir_def_rewrite_uses_after(&intr->def, coord);
    return true;
 }
 
 bool
-dr_a3xx_nir_lower_ms_window(nir_shader *nir, uint32_t dword)
+dr_a3xx_nir_lower_samples(nir_shader *nir,
+                          const struct dr_a3xx_sample_options *options)
 {
-   return nir_shader_intrinsics_pass(nir, lower_frag_coord,
-                                     nir_metadata_control_flow, &dword);
+   struct sample_state state = { .options = *options };
+   bool progress = false;
+
+   if (options->msaa) {
+      progress |= nir_shader_intrinsics_pass(
+         nir, lower_frag_coord, nir_metadata_control_flow, &state);
+   }
+   progress |= nir_shader_intrinsics_pass(nir, lower_samples,
+                                          nir_metadata_control_flow, &state);
+   nir->info.fs.uses_sample_shading = false;
+   return progress;
+}
+
+/* Whether a fragment shader is to be run for each sample: a3xx does not, the
+ * draws are repeated for each, see dr_a3xx_next_sample().  Those that write a
+ * mask of the samples are too, which is not among the outputs of a3xx.
+ */
+bool
+dr_a3xx_nir_per_sample(nir_shader *nir)
+{
+   nir_foreach_shader_in_variable(var, nir) {
+      if (var->data.sample)
+         return true;
+   }
+   nir_foreach_shader_out_variable(var, nir) {
+      if (var->data.location == FRAG_RESULT_SAMPLE_MASK)
+         return true;
+   }
+
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            const nir_intrinsic_op op =
+               nir_instr_as_intrinsic(instr)->intrinsic;
+            if (op == nir_intrinsic_load_sample_id ||
+                op == nir_intrinsic_load_sample_pos)
+               return true;
+         }
+      }
+   }
+
+   return false;
+}
+
+/* a3xx clips to planes alone: the distances go to the fragment shader, which
+ * drops what is outside, in varyings the API leaves to the driver
+ */
+#define DR_A3XX_VARYING_SLOT_KILL0 VARYING_SLOT_VAR29
+
+static nir_variable *
+create_kill_var(nir_shader *nir, nir_variable_mode mode, uint32_t i,
+                uint32_t count)
+{
+   nir_variable *var = nir_variable_create(
+      nir, mode, glsl_vec_type(MIN2(count - i * 4, 4)), "dr_kill");
+
+   var->data.location = DR_A3XX_VARYING_SLOT_KILL0 + i;
+   var->data.interpolation = INTERP_MODE_SMOOTH;
+   return var;
+}
+
+/* The distances to the clip planes, then for those to the cull planes whether
+ * the vertex is outside: -1 in all of a primitive that has all of them there
+ */
+void
+dr_a3xx_nir_write_clip(nir_shader *nir, uint32_t clips, uint32_t culls)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_builder b = nir_builder_at(nir_after_impl(impl));
+   nir_def *values[8];
+   uint32_t count = 0;
+
+   /* merged by now: the cull distances are in the same array of slots, after
+    * the clip distances
+    */
+   for (uint32_t i = 0; i < clips + culls; i++) {
+      nir_def *distance = nir_imm_float(&b, 0.0f);
+
+      nir_foreach_shader_out_variable(var, nir) {
+         if (var->data.location != VARYING_SLOT_CLIP_DIST0 &&
+             var->data.location != VARYING_SLOT_CLIP_DIST1)
+            continue;
+         const uint32_t first =
+            (var->data.location - VARYING_SLOT_CLIP_DIST0) * 4 +
+            var->data.location_frac;
+         if (i >= first && i < first + glsl_get_length(var->type)) {
+            distance = nir_load_array_var_imm(&b, var, i - first);
+            break;
+         }
+      }
+      values[count++] =
+         i < clips ? distance
+                   : nir_bcsel(&b, nir_flt_imm(&b, distance, 0.0f),
+                               nir_imm_float(&b, -1.0f),
+                               nir_imm_float(&b, 1.0f));
+   }
+
+   for (uint32_t i = 0; i * 4 < count; i++) {
+      const uint32_t comps = MIN2(count - i * 4, 4);
+      nir_store_var(&b, create_kill_var(nir, nir_var_shader_out, i, count),
+                    nir_vec(&b, &values[i * 4], comps), BITFIELD_MASK(comps));
+   }
+   nir_progress(true, impl, nir_metadata_control_flow);
+}
+
+void
+dr_a3xx_nir_clip(nir_shader *nir, uint32_t clips, uint32_t culls)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_builder b = nir_builder_at(nir_before_impl(impl));
+   const uint32_t count = clips + culls;
+   nir_def *outside = nir_imm_false(&b);
+
+   for (uint32_t i = 0; i * 4 < count; i++) {
+      nir_def *values =
+         nir_load_var(&b, create_kill_var(nir, nir_var_shader_in, i, count));
+
+      for (uint32_t c = 0; c < values->num_components; c++) {
+         nir_def *value = nir_channel(&b, values, c);
+         /* -1 but for what the interpolation loses */
+         outside = nir_ior(&b, outside,
+                           i * 4 + c < clips ? nir_flt_imm(&b, value, 0.0f)
+                                             : nir_fle_imm(&b, value, -0.9999f));
+      }
+   }
+   nir_demote_if(&b, outside);
+   nir_progress(true, impl, nir_metadata_control_flow);
 }
 
 bool

@@ -261,8 +261,25 @@ bool dr_a3xx_nir_lower_instance_id(struct nir_shader *nir);
 bool dr_a3xx_nir_lower_gather(struct nir_shader *nir);
 bool dr_a3xx_nir_lower_tex_ms(struct nir_shader *nir, uint32_t size_dword);
 bool dr_a3xx_nir_has_tex_ms(struct nir_shader *nir);
-bool dr_a3xx_nir_lower_centroid(struct nir_shader *nir);
-bool dr_a3xx_nir_lower_ms_window(struct nir_shader *nir, uint32_t dword);
+
+struct dr_a3xx_sample_options {
+   /* of a pipeline with samples */
+   bool msaa;
+   /* run for each of them */
+   bool per_sample;
+   /* where in the constants the window is: dr_render_state::window */
+   uint32_t window_dword;
+   /* and the sample: its number, and its place off the center */
+   uint32_t sample_dword;
+};
+
+void dr_a3xx_sample_offset(uint32_t sample, float offset[2]);
+bool dr_a3xx_nir_lower_samples(struct nir_shader *nir,
+                               const struct dr_a3xx_sample_options *options);
+bool dr_a3xx_nir_per_sample(struct nir_shader *nir);
+void dr_a3xx_nir_write_clip(struct nir_shader *nir, uint32_t clips,
+                            uint32_t culls);
+void dr_a3xx_nir_clip(struct nir_shader *nir, uint32_t clips, uint32_t culls);
 bool dr_a3xx_nir_lower_tex_buf(struct nir_shader *nir);
 bool dr_a3xx_nir_has_shared_atomics(struct nir_shader *nir);
 

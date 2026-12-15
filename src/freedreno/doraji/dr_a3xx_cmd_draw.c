@@ -353,6 +353,8 @@ dr_a3xx_setup_stages(const struct dr_cmd_buffer *cmd, struct dr_a3xx_stage *vs,
 {
    vs->shader = cmd->state.shaders[MESA_SHADER_VERTEX];
    fs->shader = cmd->state.shaders[MESA_SHADER_FRAGMENT];
+   if (!fs->shader)
+      fs->shader = vs->shader->clip_fs;
    if (!fs->shader || cmd->rp_bin_pass)
       fs->shader = cmd->cs.dev->empty_fs;
 
@@ -893,6 +895,15 @@ dr_a3xx_blend_factor(VkBlendFactor factor, VkBlendOp op)
       ? FACTOR_ONE : dr_blend_factor(factor);
 }
 
+static bool
+dr_a3xx_per_sample(const struct dr_cmd_buffer *cmd)
+{
+   const struct dr_shader *fs = cmd->state.shaders[MESA_SHADER_FRAGMENT];
+
+   return fs && fs->ms_sample &&
+          cmd->state.render.samples > VK_SAMPLE_COUNT_1_BIT;
+}
+
 static void
 dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *fs)
 {
@@ -922,7 +933,7 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
          const struct util_format_description *desc =
             util_format_description(format);
          const bool integer = util_format_is_pure_integer(format);
-         const bool logic_op = dyn->cb.logic_op_enable && !integer &&
+         const bool logic_op = dyn->cb.logic_op_enable &&
                                !util_format_is_float(format) &&
                                !util_format_is_srgb(format);
          /* what the shader does not write would get what is in r0 */
@@ -978,11 +989,13 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
 
    /* 4 bits for each pixel of a quad */
    const bool msaa = r->samples > VK_SAMPLE_COUNT_1_BIT;
+   const uint32_t samples =
+      dr_a3xx_per_sample(cmd) ? BITFIELD_BIT(r->sample) : 0xf;
    dr_cs_reg0(cs, REG_A3XX_RB_MSAA_CONTROL,
               COND(!msaa, A3XX_RB_MSAA_CONTROL_DISABLE) |
               A3XX_RB_MSAA_CONTROL_SAMPLES(msaa ? MSAA_FOUR : MSAA_ONE) |
               A3XX_RB_MSAA_CONTROL_SAMPLE_MASK(
-                 msaa ? (dyn->ms.sample_mask & 0xf) * 0x1111 :
+                 msaa ? (dyn->ms.sample_mask & samples) * 0x1111 :
                  dyn->ms.sample_mask & 1 ? 0xffff : 0));
    /* some quads get the x and y of the one before unless the z is asked for
     * too: with samples, or when the shader reads textures
@@ -999,7 +1012,9 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
               COND(fs->dual_src_blend,
                    A3XX_RB_RENDER_CONTROL_DUAL_COLOR_IN_ENABLE) |
               COND(dyn->ms.alpha_to_coverage_enable,
-                   A3XX_RB_RENDER_CONTROL_ALPHA_TO_COVERAGE),
+                   A3XX_RB_RENDER_CONTROL_ALPHA_TO_COVERAGE) |
+              COND(dyn->ms.alpha_to_one_enable,
+                   A3XX_RB_RENDER_CONTROL_ALPHA_TO_ONE),
               pitch);
 
    const float *bc = dyn->cb.blend_constants;
@@ -1545,6 +1560,24 @@ dr_a3xx_next_window(struct dr_cmd_buffer *cmd)
    return x || y;
 }
 
+/* a3xx runs a fragment shader once for all the samples of a pixel: the draws
+ * with one that is to be run for each are repeated, with the mask of one of
+ * them.  True if there is another, which the next draw is for then; the first
+ * one after the last.
+ */
+static bool
+dr_a3xx_next_sample(struct dr_cmd_buffer *cmd)
+{
+   struct dr_render_state *r = &cmd->state.render;
+
+   if (!dr_a3xx_per_sample(cmd))
+      return false;
+
+   r->sample = (r->sample + 1) % 4;
+   cmd->state.dirty |= DR_DIRTY_PROGRAM;
+   return r->sample;
+}
+
 static void
 dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
              uint32_t instances, uint32_t first, int32_t vertex_offset,
@@ -1567,7 +1600,7 @@ dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
          else
             dr_a3xx_draw_view(cmd, indexed, count, instances, first,
                               vertex_offset, first_instance, draw_id);
-      } while (dr_a3xx_next_window(cmd));
+      } while (dr_a3xx_next_sample(cmd) || dr_a3xx_next_window(cmd));
    } while (views);
 }
 
@@ -1586,7 +1619,7 @@ dr_a3xx_draw_indirect(struct dr_cmd_buffer *cmd, bool indexed, uint32_t src,
       }
       do {
          dr_a3xx_draw_indirect_view(cmd, indexed, src, draw_count, stride);
-      } while (dr_a3xx_next_window(cmd));
+      } while (dr_a3xx_next_sample(cmd) || dr_a3xx_next_window(cmd));
    } while (views);
 }
 
