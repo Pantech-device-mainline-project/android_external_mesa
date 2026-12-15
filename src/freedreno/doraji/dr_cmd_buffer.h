@@ -302,6 +302,8 @@ void dr_meta_blit_image(struct dr_cmd_buffer *cmd,
 void dr_emit_shader_state(struct dr_cmd_buffer *cmd,
                           const struct dr_shader *shader,
                           struct dr_bcolor *bcolor, uint32_t bcolor_first);
+const void *dr_slot_desc(const struct dr_descriptor_state *ds,
+                         const struct dr_slot *slot);
 uint64_t dr_slot_buffer(struct dr_cmd_buffer *cmd,
                         const struct dr_descriptor_state *ds,
                         const struct dr_slot *slot, uint32_t *size);

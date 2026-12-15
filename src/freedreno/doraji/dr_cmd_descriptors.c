@@ -225,7 +225,7 @@ dr_load_state(struct dr_cs *cs, enum a4xx_state_block sb,
    dr_cs_emit(cs, 0);
 }
 
-static const void *
+const void *
 dr_slot_desc(const struct dr_descriptor_state *ds, const struct dr_slot *slot)
 {
    const struct dr_descriptor_set *set = ds->sets[slot->set];

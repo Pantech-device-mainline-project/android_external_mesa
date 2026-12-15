@@ -16,6 +16,11 @@
 /* the dwords of a texture descriptor of a5xx */
 #define DR_TEX_CONST_DWORDS 12
 
+/* what a view has for the descriptors: that of a5xx, or of a3xx the texture
+ * and the addresses of its levels
+ */
+#define DR_VIEW_DESC_DWORDS 18
+
 /* the planes of the formats of Y'CbCr, one after the other in memory */
 #define DR_MAX_PLANES 3
 
@@ -56,7 +61,7 @@ struct dr_image_view {
 
    /* of each plane it has: those of Y'CbCr, sampled together */
    uint32_t plane_count;
-   uint32_t descriptor[DR_MAX_PLANES][DR_TEX_CONST_DWORDS];
+   uint32_t descriptor[DR_MAX_PLANES][DR_VIEW_DESC_DWORDS];
 };
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(dr_image_view, vk.base, VkImageView,
@@ -65,7 +70,7 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(dr_image_view, vk.base, VkImageView,
 struct dr_buffer_view {
    struct vk_buffer_view vk;
 
-   uint32_t descriptor[DR_TEX_CONST_DWORDS];
+   uint32_t descriptor[DR_VIEW_DESC_DWORDS];
 };
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(dr_buffer_view, vk.base, VkBufferView,

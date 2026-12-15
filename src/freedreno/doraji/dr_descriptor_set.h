@@ -22,9 +22,15 @@
  * (the SSBO state of a5xx)
  */
 struct dr_image_desc {
-   uint32_t tex[DR_TEX_CONST_DWORDS];
-   uint32_t ssbo0[4];
-   uint32_t ssbo1[2];
+   union {
+      struct {
+         uint32_t tex[DR_TEX_CONST_DWORDS];
+         uint32_t ssbo0[4];
+         uint32_t ssbo1[2];
+      };
+      /* as the view has it */
+      uint32_t view[DR_VIEW_DESC_DWORDS];
+   };
    /* the format of a sampled view (enum pipe_format), for the border colour
     * of the samplers without format (dr_emit_textures())
     */

@@ -446,7 +446,7 @@ dr_write_image(struct dr_image_desc *desc, VkDescriptorType type,
       dr_image_view_storage_desc(desc, view, image);
    } else {
       memset(desc, 0, sizeof(*desc));
-      memcpy(desc->tex, view->descriptor[0], sizeof(desc->tex));
+      memcpy(desc->view, view->descriptor[0], sizeof(desc->view));
       desc->format = vk_format_to_pipe_format(view->vk.view_format);
    }
 }
@@ -480,7 +480,7 @@ dr_write_descriptor(struct dr_descriptor_set *set, uint32_t binding,
 
          memset(plane, 0, sizeof(*plane));
          if (view && p < view->plane_count)
-            memcpy(plane->tex, view->descriptor[p], sizeof(plane->tex));
+            memcpy(plane->view, view->descriptor[p], sizeof(plane->view));
       }
       if (!bl->immutable_samplers) {
          VK_FROM_HANDLE(dr_sampler, sampler, image_info->sampler);
@@ -510,7 +510,7 @@ dr_write_descriptor(struct dr_descriptor_set *set, uint32_t binding,
                                      view->vk.elements);
       } else {
          memset(d, 0, sizeof(*d));
-         memcpy(d->tex, view->descriptor, sizeof(d->tex));
+         memcpy(d->view, view->descriptor, sizeof(d->view));
       }
       break;
    }
