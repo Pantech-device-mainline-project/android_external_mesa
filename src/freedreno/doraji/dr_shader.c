@@ -21,6 +21,7 @@
 #include "vk_nir_convert_ycbcr.h"
 #include "vk_pipeline.h"
 
+#include "dr_a3xx.h"
 #include "dr_bo.h"
 #include "dr_cmd_buffer.h"
 #include "dr_descriptor_set.h"
@@ -509,9 +510,24 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
             nir_address_format_32bit_offset);
    NIR_PASS(_, nir, nir_vk_lower_ycbcr_tex, dr_ycbcr_lookup, info);
    NIR_PASS(_, nir, dr_nir_lower_descriptors, info, &shader->slots);
+
+   /* a3xx: the addresses of the storage buffers in the constants */
+   const bool a3xx = dev->pdev->info->chip == 3;
+   const uint32_t ssbos = shader->slots.count[DR_SLOT_SSBO];
+   if (a3xx && ssbos) {
+      ir3_const_alloc(&const_allocs, IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET,
+                      DIV_ROUND_UP(ssbos * DR_A3XX_SSBO_DW, 4), 1);
+   }
+
    NIR_PASS(_, nir, nir_lower_explicit_io,
             nir_var_mem_ubo | nir_var_mem_ssbo,
             nir_address_format_32bit_index_offset);
+   if (a3xx && ssbos) {
+      NIR_PASS(_, nir, dr_a3xx_nir_lower_ssbos,
+               const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
+                  .offset_vec4);
+      nir->info.num_ssbos = 0;
+   }
    NIR_PASS(_, nir, nir_shader_intrinsics_pass, speculate_ubo_load,
             nir_metadata_all, NULL);
    /* the base and the offset apart, as the global loads of ir3 take them */
@@ -537,6 +553,8 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
          .has_base_workgroup_id = true,
       };
       NIR_PASS(_, nir, nir_lower_compute_system_values, &cs_options);
+
+      shader->shared_atomics = a3xx && dr_a3xx_nir_has_shared_atomics(nir);
    }
 
    ir3_nir_lower_io_vars_to_temporaries(nir);
@@ -563,7 +581,9 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
 
    const struct ir3_shader_options options = {
       .api_wavesize = IR3_SINGLE_OR_DOUBLE,
-      .real_wavesize = IR3_SINGLE_OR_DOUBLE,
+      /* the blob of a3xx has all the compute shaders of the smaller one */
+      .real_wavesize = a3xx && info->stage == MESA_SHADER_COMPUTE
+                          ? IR3_SINGLE_ONLY : IR3_SINGLE_OR_DOUBLE,
       .push_consts_type = shader->push_dwords ? IR3_PUSH_CONSTS_PER_STAGE
                                               : IR3_PUSH_CONSTS_NONE,
       .push_consts_base = 0,
@@ -649,6 +669,7 @@ dr_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
    blob_write_bytes(blob, &shader->slots, sizeof(shader->slots));
    blob_write_uint32(blob, shader->push_dwords);
    blob_write_uint8(blob, shader->reads_input_attachments);
+   blob_write_uint8(blob, shader->shared_atomics);
    dr_variant_write(blob, shader->variant);
 
    return !blob->out_of_memory;
@@ -674,6 +695,7 @@ dr_shader_deserialize(struct vk_device *vk_dev, struct blob_reader *blob,
    blob_copy_bytes(blob, &shader->slots, sizeof(shader->slots));
    shader->push_dwords = blob_read_uint32(blob);
    shader->reads_input_attachments = blob_read_uint8(blob);
+   shader->shared_atomics = blob_read_uint8(blob);
    if (!blob->overrun)
       shader->variant = dr_variant_read(blob, dev->pdev->compiler);
 

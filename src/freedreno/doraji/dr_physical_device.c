@@ -707,6 +707,12 @@ dr_a3xx_limit_properties(struct vk_properties *props)
       VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
    props->sampledImageIntegerSampleCounts = VK_SAMPLE_COUNT_1_BIT;
    props->storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+   /* as the OpenCL blob with a barrier */
+   props->maxComputeWorkGroupInvocations = 256;
+   for (uint32_t i = 0; i < 3; i++) {
+      props->maxComputeWorkGroupSize[i] =
+         MIN2(props->maxComputeWorkGroupSize[i], 256);
+   }
 }
 
 static VkResult

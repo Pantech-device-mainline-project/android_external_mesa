@@ -45,8 +45,8 @@ dr_CreateDevice(VkPhysicalDevice physicalDevice,
    VK_FROM_HANDLE(dr_physical_device, pdev, physicalDevice);
    VkResult result;
 
-   /* the commands of Adreno 3xx and 4xx are not written yet */
-   if (pdev->info->chip != 5)
+   /* the commands of Adreno 4xx are not written yet */
+   if (pdev->info->chip != 3 && pdev->info->chip != 5)
       return vk_errorf(pdev, VK_ERROR_INITIALIZATION_FAILED,
                        "no commands for Adreno %uxx yet", pdev->info->chip);
 
