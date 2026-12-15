@@ -28,7 +28,9 @@ DEBUG_GET_ONCE_BOOL_OPTION(linear, "DORAJI_LINEAR", false)
 static enum a3xx_tile_mode
 dr_a3xx_tile_mode(const struct dr_image *image, enum pipe_format format)
 {
-   if (util_format_is_depth_or_stencil(format))
+   /* and what has samples: the shaders know it, see lower_tex_ms() */
+   if (util_format_is_depth_or_stencil(format) ||
+       image->vk.samples > VK_SAMPLE_COUNT_1_BIT)
       return TILE_4X4;
 
    if (image->vk.tiling != VK_IMAGE_TILING_OPTIMAL ||
@@ -123,6 +125,8 @@ dr_a3xx_view_descriptor(const struct dr_image_view *view,
       width = util_format_get_nblocksx(layout->format, width);
       height = util_format_get_nblocksy(layout->format, height);
    }
+   /* TODO: wider than the 4095 texels the field has room for */
+   width = MIN2(width * layout->nr_samples, 0x3fff);
 
    unsigned char swiz[4];
    vk_component_mapping_to_pipe_swizzle(view->vk.swizzle, swiz);

@@ -552,6 +552,7 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    }
    if (a3xx) {
       NIR_PASS(_, nir, dr_a3xx_nir_lower_global);
+      NIR_PASS(_, nir, dr_a3xx_nir_lower_tex_ms);
       if (info->stage == MESA_SHADER_VERTEX)
          NIR_PASS(_, nir, dr_a3xx_nir_lower_instance_id);
    }
@@ -624,7 +625,8 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    struct ir3_shader *ir3 = ir3_shader_from_nir(compiler, nir, &options);
    const struct ir3_shader_key key = {
       .sw_multiview = cstate->multiview && info->stage == MESA_SHADER_VERTEX,
-      .msaa = cstate->msaa && info->stage == MESA_SHADER_FRAGMENT,
+      /* TODO: a3xx gives nothing at the centroids, so at the centers */
+      .msaa = cstate->msaa && info->stage == MESA_SHADER_FRAGMENT && !a3xx,
    };
 
    shader->variant = ir3_shader_create_variant(ir3, &key, false);

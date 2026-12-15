@@ -80,12 +80,23 @@ dr_a3xx_depth_format(enum pipe_format format)
    }
 }
 
+/* With 4 samples the GRAS draws in a grid of 4x4 to a pixel, which the samples
+ * are in turned: at (2,6), (10,2), (6,14) and (14,10) of 16. The viewport, the
+ * scissors and the width of the lines are in it, the size of the points not.
+ */
+static uint32_t
+dr_a3xx_raster_scale(const struct dr_render_state *r)
+{
+   return r->samples > VK_SAMPLE_COUNT_1_BIT ? 4 : 1;
+}
+
 static void
 dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
 {
    const struct dr_render_state *r = &cmd->state.render;
    const uint32_t width = r->area.offset.x + r->area.extent.width;
    const uint32_t height = r->area.offset.y + r->area.extent.height;
+   const uint32_t scale = dr_a3xx_raster_scale(r);
    struct dr_cs *cs = &cmd->cs;
 
    dr_cs_reg0(cs, REG_A3XX_RB_FRAME_BUFFER_DIMENSION,
@@ -127,11 +138,16 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
       dr_cs_reg0(cs, REG_A3XX_SP_FS_IMAGE_OUTPUT_REG(i), output);
    }
 
+   dr_cs_reg0(cs, REG_A3XX_GRAS_SC_CONTROL,
+              A3XX_GRAS_SC_CONTROL_RENDER_MODE(RB_RENDERING_PASS) |
+              A3XX_GRAS_SC_CONTROL_MSAA_SAMPLES(
+                 r->samples > VK_SAMPLE_COUNT_1_BIT ? MSAA_FOUR : MSAA_ONE) |
+              A3XX_GRAS_SC_CONTROL_RASTER_MODE(0));
    dr_cs_reg0(cs, REG_A3XX_RB_WINDOW_OFFSET, 0);
    dr_cs_pkt0(cs, REG_A3XX_GRAS_SC_SCREEN_SCISSOR_TL, 2);
    dr_cs_emit(cs, 0);
-   dr_cs_emit(cs, A3XX_GRAS_SC_SCREEN_SCISSOR_BR_X(width - 1) |
-                  A3XX_GRAS_SC_SCREEN_SCISSOR_BR_Y(height - 1));
+   dr_cs_emit(cs, A3XX_GRAS_SC_SCREEN_SCISSOR_BR_X(width * scale - 1) |
+                  A3XX_GRAS_SC_SCREEN_SCISSOR_BR_Y(height * scale - 1));
    dr_cs_reg0(cs, REG_A3XX_RB_MODE_CONTROL,
               A3XX_RB_MODE_CONTROL_RENDER_MODE(RB_RENDERING_PASS) |
               A3XX_RB_MODE_CONTROL_GMEM_BYPASS |
@@ -170,6 +186,18 @@ dr_a3xx_cmd_set_layer(struct dr_cmd_buffer *cmd, uint32_t layer)
    dr_a3xx_emit_render_targets(cmd);
 }
 
+/* What the resolves at the end of the rendering need of an attachment */
+static void
+dr_a3xx_keep_attachment(struct dr_render_state *r,
+                        VkRenderingAttachmentInfo *copy,
+                        const VkRenderingAttachmentInfo *att)
+{
+   *copy = *att;
+   copy->pNext = NULL;
+   if (att->resolveMode != VK_RESOLVE_MODE_NONE && att->resolveImageView)
+      r->resolves = true;
+}
+
 VKAPI_ATTR void VKAPI_CALL
 dr_a3xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
                           const VkRenderingInfo *info)
@@ -188,8 +216,10 @@ dr_a3xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
 
    r->color_count = MIN2(info->colorAttachmentCount, DR_A3XX_MAX_RTS);
    for (uint32_t i = 0; i < r->color_count; i++) {
-      VK_FROM_HANDLE(dr_image_view, view, info->pColorAttachments[i].imageView);
+      const VkRenderingAttachmentInfo *att = &info->pColorAttachments[i];
+      VK_FROM_HANDLE(dr_image_view, view, att->imageView);
 
+      dr_a3xx_keep_attachment(r, &r->color_att[i], att);
       if (!view)
          continue;
       r->color[i] = view;
@@ -203,6 +233,8 @@ dr_a3xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
          i ? info->pStencilAttachment : info->pDepthAttachment;
       VK_FROM_HANDLE(dr_image_view, view, att ? att->imageView : VK_NULL_HANDLE);
 
+      if (att)
+         dr_a3xx_keep_attachment(r, i ? &r->stencil_att : &r->depth_att, att);
       if (!view)
          continue;
       if (i) {
@@ -215,6 +247,18 @@ dr_a3xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
       r->samples = view->vk.image->samples;
       r->no_attachments = false;
    }
+
+   r->info = (VkRenderingInfo) {
+      .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+      .flags = info->flags,
+      .renderArea = info->renderArea,
+      .layerCount = info->layerCount,
+      .viewMask = info->viewMask,
+      .colorAttachmentCount = r->color_count,
+      .pColorAttachments = r->color_att,
+      .pDepthAttachment = info->pDepthAttachment ? &r->depth_att : NULL,
+      .pStencilAttachment = info->pStencilAttachment ? &r->stencil_att : NULL,
+   };
 
    dr_a3xx_emit_draw_init(&cmd->cs);
    dr_a3xx_emit_render_targets(cmd);
@@ -229,8 +273,23 @@ dr_a3xx_CmdEndRendering2EXT(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
 
+   struct dr_render_state *r = &cmd->state.render;
+
    dr_a3xx_emit_flush_all(&cmd->cs);
-   cmd->state.render.active = false;
+   r->active = false;
+
+   if (r->resolves && !(r->info.flags & VK_RENDERING_SUSPENDING_BIT)) {
+      /* a copy: the draws of the resolves begin renderings of their own */
+      const struct dr_render_state of = *r;
+      VkRenderingInfo resolve = of.info;
+
+      resolve.pColorAttachments = of.color_att;
+      if (resolve.pDepthAttachment)
+         resolve.pDepthAttachment = &of.depth_att;
+      if (resolve.pStencilAttachment)
+         resolve.pStencilAttachment = &of.stencil_att;
+      dr_meta_resolve_rendering(cmd, &resolve);
+   }
 }
 
 /*
@@ -323,8 +382,10 @@ dr_a3xx_emit_program(struct dr_cmd_buffer *cmd, const struct dr_a3xx_stage *s_vs
    const uint32_t posz_regid = ir3_find_output_regid(fs, FRAG_RESULT_DEPTH);
    const uint32_t coord_regid =
       ir3_find_sysval_regid(fs, SYSTEM_VALUE_FRAG_COORD);
-   const uint32_t zwcoord_regid = VALIDREG(coord_regid) ? coord_regid + 2
-                                                        : regid(63, 0);
+   /* not over what else is there, when they are not read */
+   const uint32_t zwcoord_regid =
+      VALIDREG(coord_regid) && fs->fragcoord_compmask & 0xc ? coord_regid + 2
+                                                           : regid(63, 0);
 
    dr_cs_pkt0(cs, REG_A3XX_HLSQ_CONTROL_0_REG, 6);
    dr_cs_emit(cs, A3XX_HLSQ_CONTROL_0_REG_FSTHREADSIZE(FOUR_QUADS) |
@@ -622,11 +683,13 @@ dr_a3xx_emit_viewport_scissor(struct dr_cmd_buffer *cmd)
       maxx = maxy = 1;
    }
 
+   const uint32_t scale = dr_a3xx_raster_scale(&cmd->state.render);
+
    dr_cs_pkt0(cs, REG_A3XX_GRAS_SC_WINDOW_SCISSOR_TL, 2);
-   dr_cs_emit(cs, A3XX_GRAS_SC_WINDOW_SCISSOR_TL_X(minx) |
-                  A3XX_GRAS_SC_WINDOW_SCISSOR_TL_Y(miny));
-   dr_cs_emit(cs, A3XX_GRAS_SC_WINDOW_SCISSOR_BR_X(maxx - 1) |
-                  A3XX_GRAS_SC_WINDOW_SCISSOR_BR_Y(maxy - 1));
+   dr_cs_emit(cs, A3XX_GRAS_SC_WINDOW_SCISSOR_TL_X(minx * scale) |
+                  A3XX_GRAS_SC_WINDOW_SCISSOR_TL_Y(miny * scale));
+   dr_cs_emit(cs, A3XX_GRAS_SC_WINDOW_SCISSOR_BR_X(maxx * scale - 1) |
+                  A3XX_GRAS_SC_WINDOW_SCISSOR_BR_Y(maxy * scale - 1));
 
    float zscale = vp->maxDepth - vp->minDepth, zoffset = vp->minDepth;
    if (dyn->vp.depth_clip_negative_one_to_one) {
@@ -636,10 +699,12 @@ dr_a3xx_emit_viewport_scissor(struct dr_cmd_buffer *cmd)
 
    dr_a3xx_wfi(cs);
    dr_cs_pkt0(cs, REG_A3XX_GRAS_CL_VPORT_XOFFSET, 6);
-   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_XOFFSET(vp->x + vp->width / 2.0f - 0.5f));
-   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_XSCALE(vp->width / 2.0f));
-   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_YOFFSET(vp->y + vp->height / 2.0f - 0.5f));
-   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_YSCALE(vp->height / 2.0f));
+   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_XOFFSET(
+                     (vp->x + vp->width / 2.0f) * scale - 0.5f));
+   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_XSCALE(vp->width / 2.0f * scale));
+   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_YOFFSET(
+                     (vp->y + vp->height / 2.0f) * scale - 0.5f));
+   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_YSCALE(vp->height / 2.0f * scale));
    dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_ZOFFSET(zoffset));
    dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_ZSCALE(zscale));
 
@@ -659,11 +724,12 @@ dr_a3xx_emit_rasterizer(struct dr_cmd_buffer *cmd,
       dyn->rs.polygon_mode == VK_POLYGON_MODE_POINT ? PC_DRAW_POINTS :
       dyn->rs.polygon_mode == VK_POLYGON_MODE_LINE  ? PC_DRAW_LINES :
                                                       PC_DRAW_TRIANGLES;
+   const float scale = dr_a3xx_raster_scale(&cmd->state.render);
    struct dr_cs *cs = &cmd->cs;
 
    dr_cs_reg0(cs, REG_A3XX_GRAS_SU_MODE_CONTROL,
               A3XX_GRAS_SU_MODE_CONTROL_LINEHALFWIDTH(
-                 dyn->rs.line.width / 2.0f) |
+                 dyn->rs.line.width * scale / 2.0f) |
               COND(dyn->rs.cull_mode & VK_CULL_MODE_FRONT_BIT,
                    A3XX_GRAS_SU_MODE_CONTROL_CULL_FRONT) |
               COND(dyn->rs.cull_mode & VK_CULL_MODE_BACK_BIT,
@@ -686,7 +752,7 @@ dr_a3xx_emit_rasterizer(struct dr_cmd_buffer *cmd,
    units = CLAMP(units, -16777216.0f, 16777216.0f);
 
    /* the field is in 64ths of what it is defined as */
-   const float slope = dyn->rs.depth_bias.slope_factor / 64.0f;
+   const float slope = dyn->rs.depth_bias.slope_factor * scale / 64.0f;
 
    dr_cs_pkt0(cs, REG_A3XX_GRAS_SU_POLY_OFFSET_SCALE, 2);
    dr_cs_emit(cs, A3XX_GRAS_SU_POLY_OFFSET_SCALE_VAL(
@@ -783,7 +849,7 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
                                                            : 0;
 
          pitch = fdl_pitch(&image->layout[0], r->color[i]->vk.base_mip_level) /
-                 util_format_get_blocksize(format);
+                 image->layout[0].cpp;
 
          control = A3XX_RB_MRT_CONTROL_COMPONENT_ENABLE(write_mask) |
                    A3XX_RB_MRT_CONTROL_ROP_CODE(
@@ -821,15 +887,24 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
       dr_cs_reg0(cs, REG_A3XX_RB_MRT_BLEND_CONTROL(i), blend_control);
    }
 
+   /* 4 bits for each pixel of a quad */
+   const bool msaa = r->samples > VK_SAMPLE_COUNT_1_BIT;
    dr_cs_reg0(cs, REG_A3XX_RB_MSAA_CONTROL,
-              A3XX_RB_MSAA_CONTROL_DISABLE |
-              A3XX_RB_MSAA_CONTROL_SAMPLES(MSAA_ONE) |
+              COND(!msaa, A3XX_RB_MSAA_CONTROL_DISABLE) |
+              A3XX_RB_MSAA_CONTROL_SAMPLES(msaa ? MSAA_FOUR : MSAA_ONE) |
               A3XX_RB_MSAA_CONTROL_SAMPLE_MASK(
+                 msaa ? (dyn->ms.sample_mask & 0xf) * 0x1111 :
                  dyn->ms.sample_mask & 1 ? 0xffff : 0));
+   /* with samples, some quads get the x and y of the one before unless the z
+    * is asked for too
+    */
+   uint32_t coord_mask = fs->fragcoord_compmask;
+   if (msaa && coord_mask)
+      coord_mask |= 0x4;
    dr_cs_reg0(cs, REG_A3XX_RB_RENDER_CONTROL,
               A3XX_RB_RENDER_CONTROL_BIN_WIDTH(pitch) |
               COND(fs->frag_face, A3XX_RB_RENDER_CONTROL_FACENESS) |
-              A3XX_RB_RENDER_CONTROL_COORD_MASK(fs->fragcoord_compmask) |
+              A3XX_RB_RENDER_CONTROL_COORD_MASK(coord_mask) |
               COND(dyn->rs.rasterizer_discard_enable,
                    A3XX_RB_RENDER_CONTROL_DISABLE_COLOR_PIPE) |
               COND(fs->dual_src_blend,

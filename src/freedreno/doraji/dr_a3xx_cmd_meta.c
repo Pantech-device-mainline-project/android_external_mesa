@@ -585,25 +585,32 @@ struct dr_a3xx_aspect {
    uint32_t unit;
 };
 
+/* of the two parts of a depth, for 4 samples */
+#define DR_A3XX_MAX_PARTS 8
+
 static uint32_t
 dr_a3xx_aspect_parts(const struct fdl_layout *layout,
                      VkImageAspectFlags aspects,
-                     struct dr_a3xx_aspect parts[2])
+                     struct dr_a3xx_aspect parts[DR_A3XX_MAX_PARTS])
 {
-   if (layout->format == PIPE_FORMAT_Z24_UNORM_S8_UINT) {
-      if (aspects == VK_IMAGE_ASPECT_STENCIL_BIT) {
-         parts[0] = (struct dr_a3xx_aspect) { 3, 1 };
-         return 1;
-      }
-      if (aspects == VK_IMAGE_ASPECT_DEPTH_BIT) {
-         parts[0] = (struct dr_a3xx_aspect) { 0, 2 };
-         parts[1] = (struct dr_a3xx_aspect) { 2, 1 };
-         return 2;
+   const uint32_t size = layout->cpp / layout->nr_samples;
+   uint32_t count = 0;
+
+   /* the samples of a texel are one after the other */
+   for (uint32_t at = 0; at < layout->cpp; at += size) {
+      if (layout->format == PIPE_FORMAT_Z24_UNORM_S8_UINT &&
+          aspects == VK_IMAGE_ASPECT_STENCIL_BIT) {
+         parts[count++] = (struct dr_a3xx_aspect) { at + 3, 1 };
+      } else if (layout->format == PIPE_FORMAT_Z24_UNORM_S8_UINT &&
+                 aspects == VK_IMAGE_ASPECT_DEPTH_BIT) {
+         parts[count++] = (struct dr_a3xx_aspect) { at, 2 };
+         parts[count++] = (struct dr_a3xx_aspect) { at + 2, 1 };
+      } else {
+         parts[count++] = (struct dr_a3xx_aspect) { at, size };
       }
    }
 
-   parts[0] = (struct dr_a3xx_aspect) { 0, layout->cpp };
-   return 1;
+   return count;
 }
 
 static const struct fdl_layout *
@@ -654,7 +661,7 @@ dr_a3xx_copy_buffer_image(struct dr_cmd_buffer *cmd,
    const struct fdl_layout *layout = dr_a3xx_layout(image, sub->aspectMask);
    const struct vk_image_buffer_layout mem =
       vk_image_buffer_copy_layout(&image->vk, region);
-   struct dr_a3xx_aspect parts[2];
+   struct dr_a3xx_aspect parts[DR_A3XX_MAX_PARTS];
    const uint32_t count = dr_a3xx_aspect_parts(layout, sub->aspectMask, parts);
 
    for (uint32_t i = 0; i < count; i++) {
@@ -725,7 +732,7 @@ dr_a3xx_CmdCopyImage2(VkCommandBuffer commandBuffer,
       const VkImageSubresourceLayers *to = &region->dstSubresource;
       const struct fdl_layout *layout = dr_a3xx_layout(src, from->aspectMask);
       const struct fdl_layout *dst_layout = dr_a3xx_layout(dst, to->aspectMask);
-      struct dr_a3xx_aspect parts[2];
+      struct dr_a3xx_aspect parts[DR_A3XX_MAX_PARTS];
       const uint32_t count =
          dr_a3xx_aspect_parts(layout, from->aspectMask, parts);
 
@@ -768,16 +775,22 @@ dr_a3xx_clear_image(struct dr_cmd_buffer *cmd, const struct dr_image *image,
          dr_a3xx_layout(image, range->aspectMask);
       const uint32_t levels =
          vk_image_subresource_level_count(&image->vk, range);
-      struct dr_a3xx_aspect parts[2];
+      struct dr_a3xx_aspect parts[DR_A3XX_MAX_PARTS];
       const uint32_t count =
          dr_a3xx_aspect_parts(layout, range->aspectMask, parts);
 
       for (uint32_t i = 0; i < count * levels; i++) {
          const uint32_t level = range->baseMipLevel + i / count;
          const struct dr_a3xx_aspect *part = &parts[i % count];
-         const bool whole = part->unit == layout->cpp;
+         const uint32_t size = layout->cpp / layout->nr_samples;
+         const bool whole = part->unit == size;
          const uint32_t unit = whole ? 16 : part->unit;
          const uint32_t rows = u_minify(layout->height0, level);
+
+         /* the other samples by the fill of the first */
+         if (whole && part->offset)
+            continue;
+
          struct dr_a3xx_fill args = {
             .dst = {
                .iova = dr_image_iova(image, level, range->baseArrayLayer) +
@@ -792,7 +805,7 @@ dr_a3xx_clear_image(struct dr_cmd_buffer *cmd, const struct dr_image *image,
          args.width = args.dst.pitch / args.dst.stride;
          for (uint32_t b = 0; b < unit; b++) {
             ((uint8_t *)args.value)[b] =
-               ((const uint8_t *)texel)[part->offset + b % part->unit];
+               ((const uint8_t *)texel)[part->offset % size + b % part->unit];
          }
 
          dr_a3xx_meta_dispatch(
@@ -880,4 +893,11 @@ dr_a3xx_CmdBlitImage2(VkCommandBuffer commandBuffer,
          region.dstSubresource.baseArrayLayer++;
       }
    }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_a3xx_CmdResolveImage2(VkCommandBuffer commandBuffer,
+                         const VkResolveImageInfo2 *info)
+{
+   dr_a5xx_CmdResolveImage2(commandBuffer, info);
 }

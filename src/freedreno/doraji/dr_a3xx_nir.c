@@ -373,6 +373,70 @@ dr_a3xx_nir_lower_instance_id(nir_shader *nir)
                                      nir_metadata_control_flow, NULL);
 }
 
+/* The samples of a texel are one after the other, in tiles of 4x4 texels: as
+ * a texture of one sample, 4 times as wide, each row of such a tile is a tile
+ */
+static bool
+lower_tex_ms(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   if (tex->sampler_dim != GLSL_SAMPLER_DIM_MS &&
+       tex->sampler_dim != GLSL_SAMPLER_DIM_SUBPASS_MS)
+      return false;
+
+   b->cursor = nir_before_instr(&tex->instr);
+
+   switch (tex->op) {
+   case nir_texop_texture_samples:
+      nir_def_replace(&tex->def, nir_imm_intN_t(b, 4, tex->def.bit_size));
+      return true;
+
+   case nir_texop_txs: {
+      tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+      if (nir_tex_instr_src_index(tex, nir_tex_src_lod) < 0)
+         nir_tex_instr_add_src(tex, nir_tex_src_lod, nir_imm_int(b, 0));
+      b->cursor = nir_after_instr(&tex->instr);
+      nir_def *size = nir_vector_insert_imm(
+         b, &tex->def, nir_ushr_imm(b, nir_channel(b, &tex->def, 0), 2), 0);
+      nir_def_rewrite_uses_after(&tex->def, size);
+      return true;
+   }
+
+   case nir_texop_txf_ms: {
+      const int c = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+      nir_def *coord = nir_i2i32(b, tex->src[c].src.ssa);
+      nir_def *sample =
+         nir_i2i32(b, nir_steal_tex_src(tex, nir_tex_src_ms_index));
+      nir_def *x = nir_channel(b, coord, 0), *y = nir_channel(b, coord, 1);
+
+      /* 16 to a tile of 4x4 texels, then one to a row, then the sample */
+      nir_def *sx = nir_ishl_imm(b, nir_iand_imm(b, x, ~3), 2);
+      sx = nir_iadd(b, sx, nir_ishl_imm(b, nir_iand_imm(b, y, 3), 2));
+      sx = nir_iadd(b, sx, sample);
+      nir_def *sy = nir_iadd(b, nir_iand_imm(b, y, ~3),
+                             nir_iand_imm(b, x, 3));
+
+      coord = nir_vector_insert_imm(b, coord, sx, 0);
+      coord = nir_vector_insert_imm(b, coord, sy, 1);
+      const int c2 = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+      nir_src_rewrite(&tex->src[c2].src, coord);
+      nir_tex_instr_add_src(tex, nir_tex_src_lod, nir_imm_int(b, 0));
+      tex->op = nir_texop_txf;
+      tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+      return true;
+   }
+
+   default:
+      return false;
+   }
+}
+
+bool
+dr_a3xx_nir_lower_tex_ms(nir_shader *nir)
+{
+   return nir_shader_tex_pass(nir, lower_tex_ms, nir_metadata_control_flow,
+                              NULL);
+}
+
 bool
 dr_a3xx_nir_has_shared_atomics(nir_shader *nir)
 {
