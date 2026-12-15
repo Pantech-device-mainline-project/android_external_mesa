@@ -14,6 +14,7 @@
 #include "nir_builder.h"
 
 #include "util/format/u_format.h"
+#include "util/u_pack_color.h"
 #include "vk_format.h"
 #include "vk_meta.h"
 
@@ -26,19 +27,26 @@
 
 enum dr_a3xx_meta_key {
    DR_A3XX_META_PATCH_DISPATCH = VK_META_OBJECT_KEY_DRIVER_OFFSET,
-   /* of units of 1 << n bytes, n up to 4 */
-   DR_A3XX_META_COPY_RECT,
-   DR_A3XX_META_FILL_RECT = DR_A3XX_META_COPY_RECT + 5,
+   /* of units of 1 << n bytes, n up to 4, and which of the two are tiled */
+   DR_A3XX_META_COPY,
+   DR_A3XX_META_COPY_DST_TILED = 1 << 3,
+   DR_A3XX_META_COPY_SRC_TILED = 1 << 4,
+   DR_A3XX_META_FILL = DR_A3XX_META_COPY + (1 << 5),
 };
 
-/* Rows of bytes in memory, as all the images are, of slices */
+/* Units of memory, stride bytes from one to the next, in rows and slices:
+ * from x and y on, which the address has already but in tiles
+ */
 struct dr_a3xx_rect {
    uint32_t iova;
    uint32_t pitch;
    uint32_t slice;
+   uint32_t stride;
+   uint32_t x;
+   uint32_t y;
 };
 
-struct dr_a3xx_copy_rect {
+struct dr_a3xx_copy {
    struct dr_a3xx_rect dst;
    struct dr_a3xx_rect src;
    /* in units */
@@ -46,7 +54,7 @@ struct dr_a3xx_copy_rect {
    uint32_t height;
 };
 
-struct dr_a3xx_fill_rect {
+struct dr_a3xx_fill {
    struct dr_a3xx_rect dst;
    uint32_t width;
    uint32_t height;
@@ -170,56 +178,80 @@ build_patch_dispatch(void)
    return b->shader;
 }
 
-#define rect_push(b, type, field)                                              \
-   nir_load_push_constant(b, 1, 32, nir_imm_int(b, offsetof(type, field)),    \
-                          .range = sizeof(type))
+static nir_def *
+load_push(nir_builder *b, uint32_t offset, uint32_t comps)
+{
+   return nir_load_push_constant(b, comps, 32, nir_imm_int(b, offset),
+                                 .range = sizeof(struct dr_a3xx_copy));
+}
 
-/* Where the unit of the invocation is, of a rectangle of push constants */
-#define rect_addr(b, type, rect, id, unit_shift)                              \
-   nir_iadd(b, nir_iadd(b, rect_push(b, type, rect.iova),                     \
-                        nir_ishl_imm(b, nir_channel(b, id, 0), unit_shift)),  \
-            nir_iadd(b, nir_imul(b, nir_channel(b, id, 1),                    \
-                                 rect_push(b, type, rect.pitch)),             \
-                     nir_imul(b, nir_channel(b, id, 2),                       \
-                              rect_push(b, type, rect.slice))))
+/* Where the unit of an invocation is in the rectangle at an offset of the
+ * push constants
+ */
+static nir_def *
+rect_addr(nir_builder *b, uint32_t rect, nir_def *id, bool tiled)
+{
+#define RECT(field) load_push(b, rect + offsetof(struct dr_a3xx_rect, field), 1)
+   nir_def *x = nir_channel(b, id, 0), *y = nir_channel(b, id, 1);
+   nir_def *addr = nir_iadd(b, RECT(iova),
+                            nir_imul(b, nir_channel(b, id, 2), RECT(slice)));
+
+   if (tiled) {
+      x = nir_iadd(b, x, RECT(x));
+      y = nir_iadd(b, y, RECT(y));
+
+      /* the rows of tiles, then the units of the row of tiles */
+      nir_def *in_tile = nir_ior(b, nir_ishl_imm(b, nir_iand_imm(b, y, 3), 2),
+                                 nir_iand_imm(b, x, 3));
+      x = nir_ior(b, nir_ishl_imm(b, nir_ushr_imm(b, x, 2), 4), in_tile);
+      y = nir_iand_imm(b, y, ~3);
+   }
+
+   addr = nir_iadd(b, addr, nir_imul(b, y, RECT(pitch)));
+   return nir_iadd(b, addr, nir_imul(b, x, RECT(stride)));
+#undef RECT
+}
 
 static nir_shader *
-build_rect(const char *name, bool copy, uint32_t unit_shift)
+build_rect(const char *name, bool copy, uint32_t key)
 {
    nir_builder builder =
       nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, NULL, "%s", name);
    nir_builder *b = &builder;
-   const uint32_t unit = 1u << unit_shift;
+   const uint32_t unit = 1u << (key & 7);
    const uint32_t bits = MIN2(unit, 4) * 8;
    const uint32_t comps = unit / (bits / 8);
+
+   STATIC_ASSERT(offsetof(struct dr_a3xx_copy, dst) ==
+                 offsetof(struct dr_a3xx_fill, dst));
+   STATIC_ASSERT(sizeof(struct dr_a3xx_fill) <= sizeof(struct dr_a3xx_copy));
 
    b->shader->info.workgroup_size[0] = DR_A3XX_RECT_WG_WIDTH;
    b->shader->info.workgroup_size[1] = DR_A3XX_RECT_WG_HEIGHT;
    b->shader->info.workgroup_size[2] = 1;
 
    nir_def *id = nir_load_global_invocation_id(b, 32);
-   nir_def *width = copy ? rect_push(b, struct dr_a3xx_copy_rect, width)
-                         : rect_push(b, struct dr_a3xx_fill_rect, width);
-   nir_def *height = copy ? rect_push(b, struct dr_a3xx_copy_rect, height)
-                          : rect_push(b, struct dr_a3xx_fill_rect, height);
+   nir_def *size = load_push(b, copy ? offsetof(struct dr_a3xx_copy, width)
+                                     : offsetof(struct dr_a3xx_fill, width), 2);
 
-   nir_push_if(b, nir_iand(b, nir_ult(b, nir_channel(b, id, 0), width),
-                           nir_ult(b, nir_channel(b, id, 1), height)));
-   if (copy) {
-      nir_def *texel = nir_load_global(
-         b, comps, bits,
-         rect_addr(b, struct dr_a3xx_copy_rect, src, id, unit_shift),
-         .align_mul = unit);
+   nir_push_if(b, nir_ball(b, nir_ult(b, nir_trim_vector(b, id, 2), size)));
+   {
+      nir_def *value;
+
+      if (copy) {
+         value = nir_load_global(
+            b, comps, bits,
+            rect_addr(b, offsetof(struct dr_a3xx_copy, src), id,
+                      key & DR_A3XX_META_COPY_SRC_TILED),
+            .align_mul = unit);
+      } else {
+         value = load_push(b, offsetof(struct dr_a3xx_fill, value), comps);
+         value = nir_u2uN(b, value, bits);
+      }
       nir_store_global(
-         b, texel, rect_addr(b, struct dr_a3xx_copy_rect, dst, id, unit_shift),
-         .align_mul = unit);
-   } else {
-      nir_def *value = nir_load_push_constant(
-         b, 4, 32,
-         nir_imm_int(b, offsetof(struct dr_a3xx_fill_rect, value)),
-         .range = sizeof(struct dr_a3xx_fill_rect));
-      nir_store_global(
-         b, value, rect_addr(b, struct dr_a3xx_fill_rect, dst, id, unit_shift),
+         b, value,
+         rect_addr(b, offsetof(struct dr_a3xx_copy, dst), id,
+                   copy && (key & DR_A3XX_META_COPY_DST_TILED)),
          .align_mul = unit);
    }
    nir_pop_if(b, NULL);
@@ -228,22 +260,18 @@ build_rect(const char *name, bool copy, uint32_t unit_shift)
 }
 
 static nir_shader *
-build_meta(enum dr_a3xx_meta_key key)
+build_meta(uint32_t key)
 {
-   switch (key) {
-   case DR_A3XX_META_PATCH_DISPATCH:
+   if (key == DR_A3XX_META_PATCH_DISPATCH)
       return build_patch_dispatch();
-   case DR_A3XX_META_FILL_RECT:
-      return build_rect("dr-a3xx-fill-rect", false, 4);
-   default:
-      return build_rect("dr-a3xx-copy-rect", true,
-                        key - DR_A3XX_META_COPY_RECT);
-   }
+   if (key >= DR_A3XX_META_FILL)
+      return build_rect("dr-a3xx-fill", false, key - DR_A3XX_META_FILL);
+   return build_rect("dr-a3xx-copy", true, key - DR_A3XX_META_COPY);
 }
 
 /* The pipeline of a key, with push constants alone */
 static VkResult
-dr_a3xx_get_meta(struct dr_device *dev, enum dr_a3xx_meta_key key,
+dr_a3xx_get_meta(struct dr_device *dev, uint32_t key,
                  uint32_t push_size, VkPipelineLayout *layout,
                  VkPipeline *pipeline)
 {
@@ -284,7 +312,7 @@ dr_a3xx_get_meta(struct dr_device *dev, enum dr_a3xx_meta_key key,
 }
 
 static void
-dr_a3xx_meta_dispatch(struct dr_cmd_buffer *cmd, enum dr_a3xx_meta_key key,
+dr_a3xx_meta_dispatch(struct dr_cmd_buffer *cmd, uint32_t key,
                       const void *push, uint32_t push_size, uint32_t x,
                       uint32_t y, uint32_t z)
 {
@@ -327,56 +355,100 @@ dr_a3xx_meta_patch_dispatch(struct dr_cmd_buffer *cmd, uint32_t src,
    dr_a3xx_emit_flush_all(&cmd->cs);
 }
 
-/* bytes of each of the rows of each of the slices */
 static void
-dr_a3xx_copy_rect(struct dr_cmd_buffer *cmd, const struct dr_a3xx_rect *dst,
-                  const struct dr_a3xx_rect *src, uint32_t bytes,
-                  uint32_t rows, uint32_t slices)
+dr_a3xx_copy(struct dr_cmd_buffer *cmd, const struct dr_a3xx_rect *dst,
+             bool dst_tiled, const struct dr_a3xx_rect *src, bool src_tiled,
+             uint32_t unit, uint32_t width, uint32_t height, uint32_t slices)
 {
-   if (!bytes || !rows || !slices)
-      return;
-
-   /* the largest units all of it is aligned to */
-   uint32_t all = bytes | dst->iova | src->iova | 16;
-   if (rows > 1)
-      all |= dst->pitch | src->pitch;
-   if (slices > 1)
-      all |= dst->slice | src->slice;
-   const uint32_t unit_shift = ffs(all) - 1;
-
-   const struct dr_a3xx_copy_rect args = {
+   struct dr_a3xx_copy args = {
       .dst = *dst,
       .src = *src,
-      .width = bytes >> unit_shift,
-      .height = rows,
+      .width = width,
+      .height = height,
    };
-   dr_a3xx_meta_dispatch(cmd, DR_A3XX_META_COPY_RECT + unit_shift, &args,
-                         sizeof(args),
+
+   if (!width || !height || !slices)
+      return;
+
+   /* rows of bytes: in the largest units all of it is aligned to */
+   if (!dst_tiled && !src_tiled && dst->stride == unit && src->stride == unit) {
+      uint32_t all = width * unit | dst->iova | src->iova | 16;
+      if (height > 1)
+         all |= dst->pitch | src->pitch;
+      if (slices > 1)
+         all |= dst->slice | src->slice;
+
+      const uint32_t larger = 1u << (ffs(all) - 1);
+      args.width = width * unit / larger;
+      args.dst.stride = args.src.stride = unit = larger;
+   }
+
+   dr_a3xx_meta_dispatch(cmd, DR_A3XX_META_COPY + util_logbase2(unit) +
+                              (dst_tiled ? DR_A3XX_META_COPY_DST_TILED : 0) +
+                              (src_tiled ? DR_A3XX_META_COPY_SRC_TILED : 0),
+                         &args, sizeof(args),
                          DIV_ROUND_UP(args.width, DR_A3XX_RECT_WG_WIDTH),
-                         DIV_ROUND_UP(rows, DR_A3XX_RECT_WG_HEIGHT), slices);
+                         DIV_ROUND_UP(height, DR_A3XX_RECT_WG_HEIGHT), slices);
 }
 
-/* The rectangle of a copy of an image at an offset, and how many slices it
- * has: the layers, or the depth of 3D
+/* The bytes of the texels an aspect has: the stencil of Z24S8 is the last,
+ * which its depth leaves alone
  */
+struct dr_a3xx_aspect {
+   uint32_t offset;
+   uint32_t unit;
+};
+
+static uint32_t
+dr_a3xx_aspect_parts(const struct fdl_layout *layout,
+                     VkImageAspectFlags aspects,
+                     struct dr_a3xx_aspect parts[2])
+{
+   if (layout->format == PIPE_FORMAT_Z24_UNORM_S8_UINT) {
+      if (aspects == VK_IMAGE_ASPECT_STENCIL_BIT) {
+         parts[0] = (struct dr_a3xx_aspect) { 3, 1 };
+         return 1;
+      }
+      if (aspects == VK_IMAGE_ASPECT_DEPTH_BIT) {
+         parts[0] = (struct dr_a3xx_aspect) { 0, 2 };
+         parts[1] = (struct dr_a3xx_aspect) { 2, 1 };
+         return 2;
+      }
+   }
+
+   parts[0] = (struct dr_a3xx_aspect) { 0, layout->cpp };
+   return 1;
+}
+
+static const struct fdl_layout *
+dr_a3xx_layout(const struct dr_image *image, VkImageAspectFlags aspects)
+{
+   return &image->layout[dr_image_aspect_plane(image, aspects)];
+}
+
+/* The rectangle of a copy of an image at an offset, of its texels */
 static struct dr_a3xx_rect
 dr_a3xx_image_rect(const struct dr_image *image,
                    const VkImageSubresourceLayers *sub, VkOffset3D offset)
 {
    const uint32_t plane = dr_image_aspect_plane(image, sub->aspectMask);
    const struct fdl_layout *layout = &image->layout[plane];
-   const uint32_t pitch = fdl_pitch(layout, sub->mipLevel);
-
-   return (struct dr_a3xx_rect) {
+   struct dr_a3xx_rect rect = {
       .iova = dr_image_plane_iova(image, plane, sub->mipLevel,
-                                  sub->baseArrayLayer + offset.z) +
-              util_format_get_nblocksy(layout->format, offset.y) * pitch +
-              util_format_get_nblocksx(layout->format, offset.x) * layout->cpp,
-      .pitch = pitch,
+                                  sub->baseArrayLayer + offset.z),
+      .pitch = fdl_pitch(layout, sub->mipLevel),
       .slice = fdl_layer_stride(layout, sub->mipLevel),
+      .stride = layout->cpp,
+      .x = util_format_get_nblocksx(layout->format, offset.x),
+      .y = util_format_get_nblocksy(layout->format, offset.y),
    };
+
+   if (!layout->tile_mode)
+      rect.iova += rect.y * rect.pitch + rect.x * rect.stride;
+   return rect;
 }
 
+/* The slices of a copy: the layers, or the depth of 3D */
 static uint32_t
 dr_a3xx_copy_slices(const struct dr_image *image,
                     const VkImageSubresourceLayers *sub, VkExtent3D extent)
@@ -393,27 +465,34 @@ dr_a3xx_copy_buffer_image(struct dr_cmd_buffer *cmd,
                           const VkBufferImageCopy2 *region, bool to_image)
 {
    const VkImageSubresourceLayers *sub = &region->imageSubresource;
-   const struct fdl_layout *layout =
-      &image->layout[dr_image_aspect_plane(image, sub->aspectMask)];
+   const struct fdl_layout *layout = dr_a3xx_layout(image, sub->aspectMask);
    const struct vk_image_buffer_layout mem =
       vk_image_buffer_copy_layout(&image->vk, region);
-   const struct dr_a3xx_rect buf = {
-      .iova = buffer->iova + region->bufferOffset,
-      .pitch = mem.row_stride_B,
-      .slice = mem.image_stride_B,
-   };
-   const struct dr_a3xx_rect img =
-      dr_a3xx_image_rect(image, sub, region->imageOffset);
+   struct dr_a3xx_aspect parts[2];
+   const uint32_t count = dr_a3xx_aspect_parts(layout, sub->aspectMask, parts);
 
-   dr_a3xx_copy_rect(
-      cmd, to_image ? &img : &buf, to_image ? &buf : &img,
-      util_format_get_nblocksx(layout->format, region->imageExtent.width) *
-         layout->cpp,
-      util_format_get_nblocksy(layout->format, region->imageExtent.height),
-      dr_a3xx_copy_slices(image, sub, region->imageExtent));
+   for (uint32_t i = 0; i < count; i++) {
+      struct dr_a3xx_rect img =
+         dr_a3xx_image_rect(image, sub, region->imageOffset);
+      const struct dr_a3xx_rect buf = {
+         .iova = buffer->iova + region->bufferOffset +
+                 parts[i].offset - parts[0].offset,
+         .pitch = mem.row_stride_B,
+         .slice = mem.image_stride_B,
+         .stride = mem.element_size_B,
+      };
+      const bool tiled = layout->tile_mode;
+
+      img.iova += parts[i].offset;
+      dr_a3xx_copy(
+         cmd, to_image ? &img : &buf, to_image && tiled,
+         to_image ? &buf : &img, !to_image && tiled, parts[i].unit,
+         util_format_get_nblocksx(layout->format, region->imageExtent.width),
+         util_format_get_nblocksy(layout->format, region->imageExtent.height),
+         dr_a3xx_copy_slices(image, sub, region->imageExtent));
+   }
 }
 
-/* TODO: an aspect of Z24S8 */
 VKAPI_ATTR void VKAPI_CALL
 dr_a3xx_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
                               const VkCopyBufferToImageInfo2 *info)
@@ -454,32 +533,93 @@ dr_a3xx_CmdCopyImage2(VkCommandBuffer commandBuffer,
    struct dr_a3xx_meta_save save;
 
    dr_a3xx_meta_begin(cmd, &save);
-   for (uint32_t i = 0; i < info->regionCount; i++) {
-      const VkImageCopy2 *region = &info->pRegions[i];
-      const struct fdl_layout *layout = &src->layout[dr_image_aspect_plane(
-         src, region->srcSubresource.aspectMask)];
-      const struct dr_a3xx_rect from =
-         dr_a3xx_image_rect(src, &region->srcSubresource, region->srcOffset);
-      const struct dr_a3xx_rect to =
-         dr_a3xx_image_rect(dst, &region->dstSubresource, region->dstOffset);
+   for (uint32_t r = 0; r < info->regionCount; r++) {
+      const VkImageCopy2 *region = &info->pRegions[r];
+      const VkImageSubresourceLayers *from = &region->srcSubresource;
+      const VkImageSubresourceLayers *to = &region->dstSubresource;
+      const struct fdl_layout *layout = dr_a3xx_layout(src, from->aspectMask);
+      const struct fdl_layout *dst_layout = dr_a3xx_layout(dst, to->aspectMask);
+      struct dr_a3xx_aspect parts[2];
+      const uint32_t count =
+         dr_a3xx_aspect_parts(layout, from->aspectMask, parts);
 
-      /* the extent is in the texels of the source, the slices of 3D may be
-       * the layers of the other
-       */
-      dr_a3xx_copy_rect(
-         cmd, &to, &from,
-         util_format_get_nblocksx(layout->format, region->extent.width) *
-            layout->cpp,
-         util_format_get_nblocksy(layout->format, region->extent.height),
-         MAX2(dr_a3xx_copy_slices(src, &region->srcSubresource,
-                                  region->extent),
-              dr_a3xx_copy_slices(dst, &region->dstSubresource,
-                                  region->extent)));
+      for (uint32_t i = 0; i < count; i++) {
+         struct dr_a3xx_rect s = dr_a3xx_image_rect(src, from, region->srcOffset);
+         struct dr_a3xx_rect d = dr_a3xx_image_rect(dst, to, region->dstOffset);
+
+         s.iova += parts[i].offset;
+         d.iova += parts[i].offset;
+         /* the extent is in the texels of the source, the slices of 3D may
+          * be the layers of the other
+          */
+         dr_a3xx_copy(
+            cmd, &d, dst_layout->tile_mode, &s, layout->tile_mode,
+            parts[i].unit,
+            util_format_get_nblocksx(layout->format, region->extent.width),
+            util_format_get_nblocksy(layout->format, region->extent.height),
+            MAX2(dr_a3xx_copy_slices(src, from, region->extent),
+                 dr_a3xx_copy_slices(dst, to, region->extent)));
+      }
    }
    dr_a3xx_meta_end(cmd, &save);
 }
 
-/* Filled, whatever the format: the rows are of a multiple of 32 bytes */
+/* Filled with a texel, whatever the format and the tiles are, as far as the
+ * rows go, which are of a multiple of 32 bytes
+ */
+static void
+dr_a3xx_clear_image(struct dr_cmd_buffer *cmd, const struct dr_image *image,
+                    const uint32_t texel[4], uint32_t range_count,
+                    const VkImageSubresourceRange *ranges)
+{
+   const bool is_3d = image->vk.image_type == VK_IMAGE_TYPE_3D;
+   struct dr_a3xx_meta_save save;
+
+   dr_a3xx_meta_begin(cmd, &save);
+   for (uint32_t r = 0; r < range_count; r++) {
+      const VkImageSubresourceRange *range = &ranges[r];
+      const struct fdl_layout *layout =
+         dr_a3xx_layout(image, range->aspectMask);
+      const uint32_t levels =
+         vk_image_subresource_level_count(&image->vk, range);
+      struct dr_a3xx_aspect parts[2];
+      const uint32_t count =
+         dr_a3xx_aspect_parts(layout, range->aspectMask, parts);
+
+      for (uint32_t i = 0; i < count * levels; i++) {
+         const uint32_t level = range->baseMipLevel + i / count;
+         const struct dr_a3xx_aspect *part = &parts[i % count];
+         const bool whole = part->unit == layout->cpp;
+         const uint32_t unit = whole ? 16 : part->unit;
+         const uint32_t rows = u_minify(layout->height0, level);
+         struct dr_a3xx_fill args = {
+            .dst = {
+               .iova = dr_image_iova(image, level, range->baseArrayLayer) +
+                       part->offset,
+               .pitch = fdl_pitch(layout, level),
+               .slice = fdl_layer_stride(layout, level),
+               .stride = whole ? 16 : layout->cpp,
+            },
+            .height = layout->tile_mode ? align(rows, 4) : rows,
+         };
+
+         args.width = args.dst.pitch / args.dst.stride;
+         for (uint32_t b = 0; b < unit; b++) {
+            ((uint8_t *)args.value)[b] =
+               ((const uint8_t *)texel)[part->offset + b % part->unit];
+         }
+
+         dr_a3xx_meta_dispatch(
+            cmd, DR_A3XX_META_FILL + util_logbase2(unit), &args, sizeof(args),
+            DIV_ROUND_UP(args.width, DR_A3XX_RECT_WG_WIDTH),
+            DIV_ROUND_UP(args.height, DR_A3XX_RECT_WG_HEIGHT),
+            is_3d ? u_minify(layout->depth0, level)
+                  : vk_image_subresource_layer_count(&image->vk, range));
+      }
+   }
+   dr_a3xx_meta_end(cmd, &save);
+}
+
 VKAPI_ATTR void VKAPI_CALL
 dr_a3xx_CmdClearColorImage(VkCommandBuffer commandBuffer, VkImage _image,
                            VkImageLayout imageLayout,
@@ -489,41 +629,27 @@ dr_a3xx_CmdClearColorImage(VkCommandBuffer commandBuffer, VkImage _image,
 {
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(dr_image, image, _image);
-   const struct fdl_layout *layout = &image->layout[0];
-   const bool is_3d = image->vk.image_type == VK_IMAGE_TYPE_3D;
-   struct dr_a3xx_fill_rect args = { 0 };
-   struct dr_a3xx_meta_save save;
+   uint32_t texel[4] = { 0 };
 
-   util_format_pack_rgba(layout->format, args.value, pColor->uint32, 1);
-   for (uint32_t i = layout->cpp; i < sizeof(args.value); i++)
-      ((uint8_t *)args.value)[i] = ((uint8_t *)args.value)[i - layout->cpp];
+   util_format_pack_rgba(image->layout[0].format, texel, pColor->uint32, 1);
+   dr_a3xx_clear_image(cmd, image, texel, rangeCount, pRanges);
+}
 
-   dr_a3xx_meta_begin(cmd, &save);
-   for (uint32_t i = 0; i < rangeCount; i++) {
-      const VkImageSubresourceRange *range = &pRanges[i];
-      const uint32_t levels =
-         vk_image_subresource_level_count(&image->vk, range);
+VKAPI_ATTR void VKAPI_CALL
+dr_a3xx_CmdClearDepthStencilImage(VkCommandBuffer commandBuffer, VkImage _image,
+                                  VkImageLayout imageLayout,
+                                  const VkClearDepthStencilValue *pDepthStencil,
+                                  uint32_t rangeCount,
+                                  const VkImageSubresourceRange *pRanges)
+{
+   VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(dr_image, image, _image);
+   const uint32_t texel[4] = {
+      util_pack_z_stencil(image->layout[0].format, pDepthStencil->depth,
+                          pDepthStencil->stencil),
+   };
 
-      for (uint32_t l = 0; l < levels; l++) {
-         const uint32_t level = range->baseMipLevel + l;
-
-         args.dst = (struct dr_a3xx_rect) {
-            .iova = dr_image_iova(image, level, range->baseArrayLayer),
-            .pitch = fdl_pitch(layout, level),
-            .slice = fdl_layer_stride(layout, level),
-         };
-         args.width = DIV_ROUND_UP(
-            u_minify(layout->width0, level) * layout->cpp, 16);
-         args.height = u_minify(layout->height0, level);
-         dr_a3xx_meta_dispatch(
-            cmd, DR_A3XX_META_FILL_RECT, &args, sizeof(args),
-            DIV_ROUND_UP(args.width, DR_A3XX_RECT_WG_WIDTH),
-            DIV_ROUND_UP(args.height, DR_A3XX_RECT_WG_HEIGHT),
-            is_3d ? u_minify(layout->depth0, level)
-                  : vk_image_subresource_layer_count(&image->vk, range));
-      }
-   }
-   dr_a3xx_meta_end(cmd, &save);
+   dr_a3xx_clear_image(cmd, image, texel, rangeCount, pRanges);
 }
 
 /* The draws of vk_meta */

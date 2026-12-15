@@ -4,14 +4,14 @@
  */
 
 /* The images of a3xx, their views and samplers: as gallium has them
- * (fd3_resource.c, fd3_texture.c), all of them linear
- *
- * TODO: TILE_4X4
+ * (fd3_resource.c, fd3_texture.c)
  */
 
 #include "dr_a3xx.h"
 
+#include "drm-uapi/drm_fourcc.h"
 #include "util/format/u_format.h"
+#include "util/u_debug.h"
 #include "vk_format.h"
 
 #include "dr_buffer.h"
@@ -19,6 +19,25 @@
 #include "dr_device.h"
 #include "dr_image.h"
 #include "dr_sampler.h"
+
+DEBUG_GET_ONCE_BOOL_OPTION(linear, "DORAJI_LINEAR", false)
+
+/* In tiles of 4x4 texels, one after the other in rows of the pitch: those the
+ * RB has a format for, as gallium.  The depth buffers always are.
+ */
+static enum a3xx_tile_mode
+dr_a3xx_tile_mode(const struct dr_image *image, enum pipe_format format)
+{
+   if (util_format_is_depth_or_stencil(format))
+      return TILE_4X4;
+
+   if (image->vk.tiling != VK_IMAGE_TILING_OPTIMAL ||
+       image->vk.external_handle_types || image->row_pitch ||
+       image->modifier != DRM_FORMAT_MOD_INVALID || debug_get_option_linear())
+      return LINEAR;
+
+   return dr_a3xx_pipe2color(format) != RB_NONE ? TILE_4X4 : LINEAR;
+}
 
 /* The slices of a level one after the other, the levels after them */
 void
@@ -30,8 +49,9 @@ dr_a3xx_image_plane_layout(struct dr_image *image, uint32_t plane,
    const bool is_3d = vk->image_type == VK_IMAGE_TYPE_3D;
    const bool cube = vk->create_flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
    /* the layers of an array are in units of it, those of a cube not */
+   const bool zs = util_format_is_depth_or_stencil(format);
    const uint32_t alignment =
-      is_3d || (vk->array_layers > 1 && !cube) ? 4096 : 1;
+      is_3d || zs || (vk->array_layers > 1 && !cube) ? 4096 : 1;
 
    *layout = (struct fdl_layout) {
       .width0 = vk_format_get_plane_width(vk->format, plane, vk->extent.width),
@@ -40,7 +60,7 @@ dr_a3xx_image_plane_layout(struct dr_image *image, uint32_t plane,
       .depth0 = vk->extent.depth,
       .mip_levels = vk->mip_levels,
       .nr_samples = vk->samples,
-      .tile_mode = LINEAR,
+      .tile_mode = dr_a3xx_tile_mode(image, format),
       .cpp = util_format_get_blocksize(format) * vk->samples,
       .format = format,
       .base_align = 4096,
@@ -53,8 +73,12 @@ dr_a3xx_image_plane_layout(struct dr_image *image, uint32_t plane,
       layout->pitch0 = image->row_pitch;
 
    for (uint32_t level = 0; level < layout->mip_levels; level++) {
-      const uint32_t rows =
+      uint32_t rows =
          util_format_get_nblocksy(format, u_minify(layout->height0, level));
+      if (zs)
+         rows = align(rows, 32);
+      else if (layout->tile_mode)
+         rows = align(rows, 4);
       const uint32_t size = align(rows * fdl_pitch(layout, level), alignment);
       struct fdl_slice *slice = &layout->slices[level];
 
@@ -83,6 +107,8 @@ dr_a3xx_view_descriptor(const struct dr_image_view *view,
    const bool zs = util_format_is_depth_or_stencil(format);
    const bool cube =
       image->vk.create_flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+   /* the pitch of the tiles is of a row of them, of 4 rows of texels */
+   const uint32_t tile_shift = layout->tile_mode ? 2 : 0;
    uint32_t level_count = view->vk.level_count;
    enum a3xx_tex_type type = A3XX_TEX_2D;
 
@@ -97,13 +123,19 @@ dr_a3xx_view_descriptor(const struct dr_image_view *view,
    unsigned char swiz[4];
    vk_component_mapping_to_pipe_swizzle(view->vk.swizzle, swiz);
    if (zs) {
-      /* (value, 0, 0, 1) */
+      /* (value, 0, 0, 1), the stencil being the last byte of Z24S8 */
+      const bool stencil = view->vk.aspects == VK_IMAGE_ASPECT_STENCIL_BIT;
+
       for (uint32_t c = 0; c < 4; c++) {
          if (swiz[c] == PIPE_SWIZZLE_W)
             swiz[c] = PIPE_SWIZZLE_1;
          else if (swiz[c] == PIPE_SWIZZLE_Y || swiz[c] == PIPE_SWIZZLE_Z)
             swiz[c] = PIPE_SWIZZLE_0;
+         else if (swiz[c] == PIPE_SWIZZLE_X && stencil)
+            swiz[c] = PIPE_SWIZZLE_W;
       }
+      if (stencil)
+         format = PIPE_FORMAT_R8G8B8A8_UINT;
    }
 
    memset(d, 0, DR_VIEW_DESC_DWORDS * sizeof(*d));
@@ -149,8 +181,8 @@ dr_a3xx_view_descriptor(const struct dr_image_view *view,
                A3XX_TEX_CONST_0_NOCONVERT) |
           A3XX_TEX_CONST_0_TYPE(type);
    d[1] = A3XX_TEX_CONST_1_WIDTH(width) | A3XX_TEX_CONST_1_HEIGHT(height) |
-          A3XX_TEX_CONST_1_PITCHALIGN(layout->pitchalign - 4);
-   d[2] = A3XX_TEX_CONST_2_PITCH(fdl_pitch(layout, level));
+          A3XX_TEX_CONST_1_PITCHALIGN(layout->pitchalign - 4 + tile_shift);
+   d[2] = A3XX_TEX_CONST_2_PITCH(fdl_pitch(layout, level) << tile_shift);
 
    for (uint32_t i = 0; i < level_count; i++) {
       d[DR_A3XX_TEX_CONST_DWORDS + i] = dr_image_plane_iova(
@@ -173,7 +205,7 @@ dr_a3xx_CreateImageView(VkDevice _device,
    if (!view)
       return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
 
-   /* TODO: the planes of Y'CbCr, the stencil */
+   /* TODO: the planes of Y'CbCr */
    view->format = vk_format_to_pipe_format(view->vk.format);
    view->plane_count = 1;
    dr_a3xx_view_descriptor(view, image,

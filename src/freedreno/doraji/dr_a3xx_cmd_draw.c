@@ -92,13 +92,16 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
          const uint32_t level = view->vk.base_mip_level;
          const enum pipe_format format = view->format;
 
-         info = A3XX_RB_MRT_BUF_INFO_COLOR_FORMAT(dr_a3xx_pipe2color(format)) |
-                A3XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(layout->tile_mode) |
-                A3XX_RB_MRT_BUF_INFO_COLOR_BUF_PITCH(fdl_pitch(layout, level)) |
-                A3XX_RB_MRT_BUF_INFO_COLOR_SWAP(
-                   layout->tile_mode ? WZYX : dr_a3xx_pipe2swap(format)) |
-                COND(util_format_is_srgb(format),
-                     A3XX_RB_MRT_BUF_INFO_COLOR_SRGB);
+         /* the pitch of the tiles is of a row of them, of 4 rows of texels */
+         const uint32_t buf_pitch =
+            fdl_pitch(layout, level) * (layout->tile_mode ? 4 : 1);
+
+         info =
+            A3XX_RB_MRT_BUF_INFO_COLOR_FORMAT(dr_a3xx_pipe2color(format)) |
+            A3XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(layout->tile_mode) |
+            A3XX_RB_MRT_BUF_INFO_COLOR_BUF_PITCH(buf_pitch) |
+            A3XX_RB_MRT_BUF_INFO_COLOR_SWAP(dr_a3xx_pipe2swap(format)) |
+            COND(util_format_is_srgb(format), A3XX_RB_MRT_BUF_INFO_COLOR_SRGB);
          base = dr_image_iova(image, level,
                               view->vk.base_array_layer + r->view);
          output = A3XX_SP_FS_IMAGE_OUTPUT_REG_MRTFORMAT(
