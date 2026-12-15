@@ -511,12 +511,20 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    NIR_PASS(_, nir, nir_vk_lower_ycbcr_tex, dr_ycbcr_lookup, info);
    NIR_PASS(_, nir, dr_nir_lower_descriptors, info, &shader->slots);
 
-   /* a3xx: the addresses of the storage buffers in the constants */
+   /* a3xx: the addresses of the storage buffers in the constants, and the
+    * sizes of the buffers
+    */
    const bool a3xx = dev->pdev->info->chip == 3;
    const uint32_t ssbos = shader->slots.count[DR_SLOT_SSBO];
-   if (a3xx && ssbos) {
+   const bool check_ubos =
+      a3xx && info->stage == MESA_SHADER_COMPUTE &&
+      shader->slots.count[DR_SLOT_UBO] && info->robustness &&
+      info->robustness->uniform_buffers !=
+         VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT;
+   if (a3xx && (ssbos || check_ubos)) {
+      const uint32_t ubos = check_ubos ? shader->slots.count[DR_SLOT_UBO] : 0;
       ir3_const_alloc(&const_allocs, IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET,
-                      DIV_ROUND_UP(ssbos * DR_A3XX_SSBO_DW, 4), 1);
+                      DIV_ROUND_UP(ssbos * DR_A3XX_SSBO_DW + ubos, 4), 1);
    }
 
    NIR_PASS(_, nir, nir_lower_explicit_io,
@@ -528,6 +536,13 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
                   .offset_vec4);
       nir->info.num_ssbos = 0;
    }
+   if (check_ubos) {
+      NIR_PASS(_, nir, dr_a3xx_nir_check_ubos,
+               const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
+                        .offset_vec4 * 4 + ssbos * DR_A3XX_SSBO_DW);
+   }
+   if (a3xx)
+      NIR_PASS(_, nir, dr_a3xx_nir_lower_global);
    NIR_PASS(_, nir, nir_shader_intrinsics_pass, speculate_ubo_load,
             nir_metadata_all, NULL);
    /* the base and the offset apart, as the global loads of ir3 take them */
