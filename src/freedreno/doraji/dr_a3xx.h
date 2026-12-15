@@ -299,6 +299,15 @@ void dr_a3xx_nir_clamp_depth(struct nir_shader *nir, uint32_t dword);
 bool dr_a3xx_nir_lower_tex_buf(struct nir_shader *nir);
 bool dr_a3xx_nir_has_shared_atomics(struct nir_shader *nir);
 
+/* Of a workgroup: 2x2 invocations each, the ones at an odd edge not full */
+static inline uint32_t
+dr_a3xx_wg_quads(const uint16_t size[3])
+{
+   return DIV_ROUND_UP(size[0], 2) * DIV_ROUND_UP(size[1], 2) * size[2];
+}
+
+bool dr_a3xx_nir_fold_workgroup(struct nir_shader *nir);
+
 /* dr_a3xx_cmd_descriptors.c: the constants of a shader but the driver params */
 void dr_a3xx_emit_consts(struct dr_cs *cs, mesa_shader_stage stage,
                          uint32_t vec4, uint32_t dwords,

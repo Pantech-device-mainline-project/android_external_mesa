@@ -115,7 +115,8 @@ dr_a3xx_run(struct dr_cs *cs, uint32_t indirect)
 /* Each dispatch deals its workgroups out to the SPs in turn, from the first
  * one on, and HLSQ may never finish a later draw, of any process, unless each
  * SP got a multiple of 16 quads: fill them up with an empty shader. The rule
- * was found by trying sizes.
+ * was found by trying sizes; a quad is 4 invocations there whatever the shape
+ * of the workgroup, unlike in dr_a3xx_wg_quads().
  */
 static void
 dr_a3xx_fill_quads(struct dr_cs *cs, const struct ir3_shader_variant *v,

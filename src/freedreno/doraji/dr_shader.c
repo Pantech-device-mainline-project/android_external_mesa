@@ -648,6 +648,8 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
          .has_base_workgroup_id = true,
       };
       NIR_PASS(_, nir, nir_lower_compute_system_values, &cs_options);
+      if (a3xx)
+         NIR_PASS(_, nir, dr_a3xx_nir_fold_workgroup);
 
       shader->shared_atomics = a3xx && dr_a3xx_nir_has_shared_atomics(nir);
    }
@@ -693,6 +695,19 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    const struct ir3_shader_nir_options nir_options = { 0 };
    ir3_finalize_nir(compiler, &nir_options, nir);
 
+   VkResult result;
+
+   /* ir3 would exit(): only workgroups of an odd size can be so */
+   if (a3xx && info->stage == MESA_SHADER_COMPUTE &&
+       nir->info.uses_control_barrier &&
+       dr_a3xx_wg_quads(nir->info.workgroup_size) >
+          compiler->info->max_waves * 2) {
+      ralloc_free(nir);
+      result = vk_errorf(dev, VK_ERROR_UNKNOWN,
+                         "too many threads for a barrier");
+      goto fail;
+   }
+
    const struct ir3_shader_options options = {
       .api_wavesize = IR3_SINGLE_OR_DOUBLE,
       /* the blob of a3xx has all the compute shaders of the smaller one */
@@ -718,7 +733,6 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    shader->variant = ir3_shader_create_variant(ir3, &key, false);
    ir3_shader_destroy(ir3);
 
-   VkResult result;
    if (!shader->variant) {
       result = vk_errorf(dev, VK_ERROR_UNKNOWN, "ir3 failed to compile");
       goto fail;

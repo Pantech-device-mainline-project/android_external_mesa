@@ -1298,3 +1298,57 @@ dr_a3xx_nir_has_shared_atomics(nir_shader *nir)
 
    return false;
 }
+
+static bool
+lower_folded_id(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   const uint16_t *size = data;
+
+   if (intr->intrinsic != nir_intrinsic_load_local_invocation_id &&
+       intr->intrinsic != nir_intrinsic_load_local_invocation_index)
+      return false;
+
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_def *hw = nir_load_local_invocation_id(b);
+   nir_def *index = nir_iadd(b, nir_channel(b, hw, 0),
+                             nir_ishl_imm(b, nir_channel(b, hw, 1), 1));
+
+   if (intr->intrinsic == nir_intrinsic_load_local_invocation_id) {
+      nir_def *id[3];
+      uint32_t left = size[0] * size[1] * size[2];
+
+      for (uint32_t i = 0; i < 3; i++) {
+         left /= size[i];
+         id[i] = left > 1 ? nir_umod_imm(b, index, size[i]) : index;
+         index = left > 1 ? nir_udiv_imm(b, index, size[i]) : nir_imm_int(b, 0);
+      }
+      index = nir_vec(b, id, 3);
+   }
+
+   nir_def_replace(&intr->def, index);
+   return true;
+}
+
+/* A row of invocations fills its quads by half: twice the threads, and a
+ * barrier needs room for the registers of all of them.  Have it 2 wide, the
+ * ids computed from there.  After nir_lower_compute_system_values().
+ */
+bool
+dr_a3xx_nir_fold_workgroup(nir_shader *nir)
+{
+   uint16_t size[3];
+
+   memcpy(size, nir->info.workgroup_size, sizeof(size));
+
+   const uint32_t count = size[0] * size[1] * size[2];
+   if (nir->info.workgroup_size_variable || count % 2 ||
+       dr_a3xx_wg_quads(size) <= DIV_ROUND_UP(count, 4))
+      return false;
+
+   nir_shader_intrinsics_pass(nir, lower_folded_id, nir_metadata_control_flow,
+                              size);
+   nir->info.workgroup_size[0] = 2;
+   nir->info.workgroup_size[1] = count / 2;
+   nir->info.workgroup_size[2] = 1;
+   return true;
+}
