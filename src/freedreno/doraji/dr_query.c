@@ -457,6 +457,14 @@ struct dr_event {
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(dr_event, base, VkEvent, VK_OBJECT_TYPE_EVENT)
 
+uint64_t
+dr_event_iova(VkEvent _event)
+{
+   VK_FROM_HANDLE(dr_event, event, _event);
+
+   return event->bo->iova;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL
 dr_CreateEvent(VkDevice _device, const VkEventCreateInfo *pCreateInfo,
                const VkAllocationCallbacks *pAllocator, VkEvent *pEvent)

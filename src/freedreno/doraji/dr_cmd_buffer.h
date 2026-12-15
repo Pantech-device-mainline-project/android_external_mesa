@@ -263,6 +263,7 @@ void *dr_cmd_alloc(struct dr_cmd_buffer *cmd, uint32_t size, uint32_t alignment,
 /* dr_query.c: the samples the draws between them pass not counted in the
  * occlusion query going on, at the scratch of dr_query_pause()
  */
+uint64_t dr_event_iova(VkEvent event);
 uint64_t dr_query_pause(struct dr_cmd_buffer *cmd);
 void dr_query_resume(struct dr_cmd_buffer *cmd, uint64_t scratch);
 
