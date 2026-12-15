@@ -666,11 +666,7 @@ dr_get_properties(const struct dr_physical_device *pdev,
 
       /* VK_KHR_driver_properties */
       .driverID = VK_DRIVER_ID_MESA_DORAJI,
-      /* the version of the conformance tests it is run with, not one it was
-       * submitted with: a known one, of no older a version than the API
-       * (dEQP-VK.api.driver_properties.conformance_version)
-       */
-      .conformanceVersion = { 1, 4, 7, 1 },
+      .conformanceVersion = dr_conformance_version(pdev->info->chip),
    };
 
    snprintf(props->deviceName, sizeof(props->deviceName), "%s", pdev->name);

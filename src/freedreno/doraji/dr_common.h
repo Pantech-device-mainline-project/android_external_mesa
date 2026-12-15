@@ -58,6 +58,25 @@ dr_api_version(unsigned chip)
    return 0;
 }
 
+/* The version of the conformance tests of the API of a generation, not one it
+ * was submitted with. The tests know those of their own time alone
+ * (dEQP-VK.api.driver_properties.conformance_version): the ones of Android 12
+ * 1.1.6.3 and no 1.4, the current ones 1.4.3.0 and later.
+ */
+static inline VkConformanceVersion
+dr_conformance_version(unsigned chip)
+{
+   switch (chip) {
+   case 3:
+      return (VkConformanceVersion) { 1, 1, 6, 3 };
+   case 4:
+      break;
+   case 5:
+      return (VkConformanceVersion) { 1, 4, 7, 1 };
+   }
+   return (VkConformanceVersion) { 0 };
+}
+
 struct dr_instance;
 struct dr_physical_device;
 struct dr_device;
