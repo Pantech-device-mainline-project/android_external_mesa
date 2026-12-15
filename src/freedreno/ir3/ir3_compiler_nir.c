@@ -352,6 +352,13 @@ create_cov(struct ir3_context *ctx, unsigned nrpt,
          &ctx->build, nrpt, 0xff, TYPE_U8, ctx->compiler->info->props.has_scalar_alu);
       struct ir3_instruction_rpt cov =
          ir3_AND_B_rpt(&ctx->build, nrpt, src, 0, mask, 0);
+
+      /* a3xx writes the result to both halves of a full register */
+      if (ctx->compiler->gen == 3 && dst_type == TYPE_U32) {
+         set_dst_flags(cov.rpts, nrpt, IR3_REG_HALF);
+         return ir3_COV_rpt(&ctx->build, nrpt, cov, TYPE_U16, TYPE_U32);
+      }
+
       set_dst_flags(cov.rpts, nrpt, type_flags(dst_type));
       return cov;
    }

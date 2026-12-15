@@ -168,6 +168,13 @@ try_conversion_folding(struct ir3_instruction *conv,
        (conv->dsts[0]->flags & IR3_REG_SHARED))
       return false;
 
+   /* On a3xx, an integer instruction with half sources writes its result to
+    * both halves of a full destination, instead of extending it.
+    */
+   if (compiler->gen == 3 && !type_float(conv->cat1.src_type) &&
+       type_size(conv->cat1.src_type) < type_size(conv->cat1.dst_type))
+      return false;
+
    /* NOTE: we can have non-ssa srcs after copy propagation: */
    src = ssa(conv->srcs[0]);
    if (!src)
