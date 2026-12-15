@@ -351,6 +351,28 @@ dr_a3xx_nir_lower_global(nir_shader *nir)
                                      nir_metadata_control_flow, NULL);
 }
 
+/* The instance of the VFD has VFD_INSTANCEID_OFFSET in it, which the instanced
+ * attributes need: without it, as from a4xx on
+ */
+static bool
+lower_instance_id(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_load_instance_id)
+      return false;
+
+   b->cursor = nir_after_instr(&intr->instr);
+   nir_def *id = nir_isub(b, &intr->def, nir_load_base_instance(b));
+   nir_def_rewrite_uses_after(&intr->def, id);
+   return true;
+}
+
+bool
+dr_a3xx_nir_lower_instance_id(nir_shader *nir)
+{
+   return nir_shader_intrinsics_pass(nir, lower_instance_id,
+                                     nir_metadata_control_flow, NULL);
+}
+
 bool
 dr_a3xx_nir_has_shared_atomics(nir_shader *nir)
 {

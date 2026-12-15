@@ -550,8 +550,11 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
                const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
                         .offset_vec4 * 4 + storage_dw);
    }
-   if (a3xx)
+   if (a3xx) {
       NIR_PASS(_, nir, dr_a3xx_nir_lower_global);
+      if (info->stage == MESA_SHADER_VERTEX)
+         NIR_PASS(_, nir, dr_a3xx_nir_lower_instance_id);
+   }
    NIR_PASS(_, nir, nir_shader_intrinsics_pass, speculate_ubo_load,
             nir_metadata_all, NULL);
    /* the base and the offset apart, as the global loads of ir3 take them */
