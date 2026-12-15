@@ -15,6 +15,9 @@
 #include "dr_physical_device.h"
 #include "dr_shader.h"
 
+#include "vk_cmd_enqueue_entrypoints.h"
+#include "vk_common_entrypoints.h"
+
 static VkResult
 dr_device_init_global(struct dr_device *dev)
 {
@@ -70,9 +73,19 @@ dr_CreateDevice(VkPhysicalDevice physicalDevice,
       break;
    }
 
+   /* a3xx records the secondaries as a list of their commands: its IBs do not
+    * nest as deep as they would need
+    */
+   const bool replay_secondaries = pdev->info->chip == 3;
+
    struct vk_device_dispatch_table dispatch_table;
+   if (replay_secondaries) {
+      vk_device_dispatch_table_from_entrypoints(
+         &dispatch_table, &vk_cmd_enqueue_unless_primary_device_entrypoints,
+         true);
+   }
    vk_device_dispatch_table_from_entrypoints(
-      &dispatch_table, gen_entrypoints, true);
+      &dispatch_table, gen_entrypoints, !replay_secondaries);
    vk_device_dispatch_table_from_entrypoints(
       &dispatch_table, &dr_device_entrypoints, false);
 
@@ -85,6 +98,15 @@ dr_CreateDevice(VkPhysicalDevice physicalDevice,
 
    dev->pdev = pdev;
    dev->vk.command_buffer_ops = &dr_cmd_buffer_ops;
+   if (replay_secondaries) {
+      vk_device_dispatch_table_from_entrypoints(
+         &dev->cmd_dispatch, gen_entrypoints, true);
+      vk_device_dispatch_table_from_entrypoints(
+         &dev->cmd_dispatch, &dr_device_entrypoints, false);
+      vk_device_dispatch_table_from_entrypoints(
+         &dev->cmd_dispatch, &vk_common_device_entrypoints, false);
+      dev->vk.command_dispatch_table = &dev->cmd_dispatch;
+   }
    dev->vk.shader_ops = &dr_device_shader_ops;
    simple_mtx_init(&dev->bo_mutex, mtx_plain);
    simple_mtx_init(&dev->shader_mutex, mtx_plain);

@@ -15,6 +15,10 @@
 
 struct dr_device {
    struct vk_device vk;
+   /* of a3xx: the commands themselves, which the secondaries are replayed
+    * through into the primary
+    */
+   struct vk_device_dispatch_table cmd_dispatch;
    struct dr_physical_device *pdev;
 
    /* the render node opened again: an address space of the GPU of its own */
