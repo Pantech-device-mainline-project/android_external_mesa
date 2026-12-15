@@ -298,6 +298,9 @@ void dr_meta_blit_image(struct dr_cmd_buffer *cmd,
 void dr_emit_shader_state(struct dr_cmd_buffer *cmd,
                           const struct dr_shader *shader,
                           struct dr_bcolor *bcolor, uint32_t bcolor_first);
+uint64_t dr_slot_buffer(struct dr_cmd_buffer *cmd,
+                        const struct dr_descriptor_state *ds,
+                        const struct dr_slot *slot, uint32_t *size);
 
 VK_DEFINE_HANDLE_CASTS(dr_cmd_buffer, vk.base, VkCommandBuffer,
                        VK_OBJECT_TYPE_COMMAND_BUFFER)

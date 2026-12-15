@@ -104,6 +104,31 @@ dr_cs_pkt7(struct dr_cs *cs, uint8_t opcode, uint32_t count)
    dr_cs_emit(cs, pm4_pkt7_hdr(opcode, count));
 }
 
+/* The packets of a3xx and a4xx: a type 0 one, count registers from reg, and
+ * a type 3 one, which has at least one dword
+ */
+static inline void
+dr_cs_pkt0(struct dr_cs *cs, uint32_t reg, uint32_t count)
+{
+   dr_cs_reserve(cs, 1 + count);
+   dr_cs_emit(cs, pm4_pkt0_hdr(reg, count));
+}
+
+static inline void
+dr_cs_pkt3(struct dr_cs *cs, uint8_t opcode, uint32_t count)
+{
+   assert(count);
+   dr_cs_reserve(cs, 1 + count);
+   dr_cs_emit(cs, pm4_pkt3_hdr(opcode, count));
+}
+
+static inline void
+dr_cs_reg0(struct dr_cs *cs, uint32_t reg, uint32_t value)
+{
+   dr_cs_pkt0(cs, reg, 1);
+   dr_cs_emit(cs, value);
+}
+
 /* One register */
 static inline void
 dr_cs_reg(struct dr_cs *cs, uint32_t reg, uint32_t value)

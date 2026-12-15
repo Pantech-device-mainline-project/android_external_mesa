@@ -29,7 +29,9 @@ dr_device_init_global(struct dr_device *dev)
 
    struct dr_global *global = dev->global_bo->map;
    memset(global, 0, sizeof(*global));
-   global->nop[0] = pm4_pkt7_hdr(CP_NOP, 0);
+   /* one dword: a CP_NOP of type 3 has two */
+   global->nop[0] = dev->pdev->info->chip < 5 ? CP_TYPE2_PKT
+                                              : pm4_pkt7_hdr(CP_NOP, 0);
 
    return VK_SUCCESS;
 }

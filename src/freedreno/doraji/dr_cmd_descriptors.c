@@ -236,7 +236,7 @@ dr_slot_desc(const struct dr_descriptor_state *ds, const struct dr_slot *slot)
 /* The address and the size of the buffer of a slot, 0 with none: an inline
  * uniform block copied out of the set, which is in the memory of the CPU
  */
-static uint64_t
+uint64_t
 dr_slot_buffer(struct dr_cmd_buffer *cmd, const struct dr_descriptor_state *ds,
                const struct dr_slot *slot, uint32_t *size)
 {
