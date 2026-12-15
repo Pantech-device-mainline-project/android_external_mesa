@@ -125,6 +125,83 @@ dr_a3xx_nir_lower_ssbos(nir_shader *nir, uint32_t table_vec4)
                                      &table_vec4);
 }
 
+/* The loads of the uniform buffers give zero past a buffer, the size of which
+ * is at size_dword of the constants.  Of compute shaders, which have no range
+ * of a uniform buffer in the constants.
+ */
+static bool
+check_ubo(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   const uint32_t size_dword = *(const uint32_t *)data;
+
+   if (intr->intrinsic != nir_intrinsic_load_ubo)
+      return false;
+
+   const unsigned bytes = intr->def.num_components * intr->def.bit_size / 8;
+
+   b->cursor = nir_before_instr(&intr->instr);
+
+   nir_def *offset = intr->src[1].ssa;
+   nir_def *size = nir_load_const_ir3(b, 1, 32, intr->src[0].ssa,
+                                      .base = size_dword);
+   nir_def *inside =
+      nir_iand(b, nir_uge_imm(b, size, bytes),
+               nir_uge(b, nir_iadd_imm(b, size, -(int64_t)bytes), offset));
+
+   /* the start of the buffer is there to read whatever its size is */
+   nir_src_rewrite(&intr->src[1],
+                   nir_bcsel(b, inside, offset, nir_imm_int(b, 0)));
+   nir_intrinsic_set_range_base(intr, 0);
+   nir_intrinsic_set_range(intr, ~0);
+
+   b->cursor = nir_after_instr(&intr->instr);
+   nir_def *result =
+      nir_bcsel(b, inside, &intr->def,
+                nir_imm_zero(b, intr->def.num_components, intr->def.bit_size));
+   nir_def_rewrite_uses_after(&intr->def, result);
+   return true;
+}
+
+bool
+dr_a3xx_nir_check_ubos(nir_shader *nir, uint32_t size_dword)
+{
+   return nir_shader_intrinsics_pass(nir, check_ubo,
+                                     nir_metadata_control_flow, &size_dword);
+}
+
+/* The addresses of 64 bits vk_meta has, to those of 32 bits */
+static bool
+lower_global(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   unsigned addr_src;
+
+   switch (intr->intrinsic) {
+   case nir_intrinsic_load_global:
+      addr_src = 0;
+      break;
+   case nir_intrinsic_store_global:
+      addr_src = 1;
+      break;
+   default:
+      return false;
+   }
+
+   if (nir_src_bit_size(intr->src[addr_src]) == 32)
+      return false;
+
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_src_rewrite(&intr->src[addr_src],
+                   nir_u2u32(b, intr->src[addr_src].ssa));
+   return true;
+}
+
+bool
+dr_a3xx_nir_lower_global(nir_shader *nir)
+{
+   return nir_shader_intrinsics_pass(nir, lower_global,
+                                     nir_metadata_control_flow, NULL);
+}
+
 bool
 dr_a3xx_nir_has_shared_atomics(nir_shader *nir)
 {

@@ -105,8 +105,6 @@ dr_a3xx_emit_ubo_ranges(struct dr_cmd_buffer *cmd,
 
 /* The addresses of the uniform buffers, which ldg reads what is not in the
  * constants of
- *
- * TODO: the loads past a buffer
  */
 static void
 dr_a3xx_emit_ubo_ptrs(struct dr_cmd_buffer *cmd,
@@ -137,25 +135,38 @@ dr_a3xx_emit_ubo_ptrs(struct dr_cmd_buffer *cmd,
    dr_a3xx_emit_alloc(&cmd->cs, v, alloc->offset_vec4, alloc->size_vec4, ptrs);
 }
 
+/* The addresses and the sizes of the storage buffers, then the sizes of the
+ * uniform buffers
+ */
 static void
-dr_a3xx_emit_ssbos(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
-                   const struct dr_descriptor_state *ds)
+dr_a3xx_emit_buffers(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
+                     const struct dr_descriptor_state *ds)
 {
    const struct ir3_shader_variant *v = shader->variant;
    const struct ir3_const_allocation *alloc =
       &ir3_const_state(v)->allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET];
-   uint32_t table[align(DR_MAX_SSBOS * DR_A3XX_SSBO_DW, 4)];
+   const uint32_t ssbos = shader->slots.count[DR_SLOT_SSBO];
+   uint32_t table[align(DR_MAX_SSBOS * DR_A3XX_SSBO_DW + DR_MAX_UBOS, 4)];
+
+   if (!alloc->size_vec4)
+      return;
+   assert(alloc->size_vec4 * 4 <= ARRAY_SIZE(table));
 
    memset(table, 0, sizeof(table));
-   for (uint32_t i = 0; i < shader->slots.count[DR_SLOT_SSBO]; i++) {
+   for (uint32_t i = 0; i < ssbos; i++) {
       uint32_t size;
       table[i * DR_A3XX_SSBO_DW] =
          dr_slot_buffer(cmd, ds, &shader->slots.ssbo[i], &size);
       table[i * DR_A3XX_SSBO_DW + 1] = size;
    }
+   /* those of a shader that checks them: without, no place for them */
+   for (uint32_t i = 0; i < shader->slots.count[DR_SLOT_UBO]; i++) {
+      uint32_t size;
+      if (dr_slot_buffer(cmd, ds, &shader->slots.ubo[i], &size))
+         table[ssbos * DR_A3XX_SSBO_DW + i] = size;
+   }
 
-   dr_a3xx_emit_alloc(&cmd->cs, v, alloc->offset_vec4,
-                      MIN2(alloc->size_vec4, ARRAY_SIZE(table) / 4), table);
+   dr_a3xx_emit_alloc(&cmd->cs, v, alloc->offset_vec4, alloc->size_vec4, table);
 }
 
 void
@@ -169,7 +180,7 @@ dr_a3xx_emit_shader_consts(struct dr_cmd_buffer *cmd,
 
    dr_a3xx_emit_ubo_ranges(cmd, shader, ds);
    dr_a3xx_emit_ubo_ptrs(cmd, shader, ds);
-   dr_a3xx_emit_ssbos(cmd, shader, ds);
+   dr_a3xx_emit_buffers(cmd, shader, ds);
 
    if (v->imm_state.count) {
       dr_a3xx_emit_alloc(&cmd->cs, v,
