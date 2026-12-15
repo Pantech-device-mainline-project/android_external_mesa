@@ -668,6 +668,10 @@ ir3_nir_analyze_ubo_ranges(nir_shader *nir, struct ir3_shader_variant *v)
    if (ir3_shader_debug & IR3_DBG_NOUBOOPT)
       return;
 
+   /* a3xx hangs in a dispatch after a load of constants from memory */
+   if (compiler->gen == 3 && nir->info.stage == MESA_SHADER_COMPUTE)
+      return;
+
    uint32_t upload_remaining = max_upload;
    bool push_ubos = compiler->options.push_ubo_with_preamble;
 

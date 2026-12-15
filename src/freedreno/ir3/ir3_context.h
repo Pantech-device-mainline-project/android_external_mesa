@@ -171,6 +171,7 @@ struct ir3_context_funcs {
       struct ir3_context *ctx, nir_intrinsic_instr *intr);
 };
 
+extern const struct ir3_context_funcs ir3_a3xx_funcs;
 extern const struct ir3_context_funcs ir3_a4xx_funcs;
 extern const struct ir3_context_funcs ir3_a6xx_funcs;
 

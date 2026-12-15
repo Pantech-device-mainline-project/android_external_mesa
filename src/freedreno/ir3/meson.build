@@ -67,6 +67,7 @@ libfreedreno_ir3_files = files(
   'disasm-a3xx.c',
   'instr-a3xx.h',
   'ir3.c',
+  'ir3_a3xx.c',
   'ir3_a4xx.c',
   'ir3_a6xx.c',
   'ir3_alias.c',

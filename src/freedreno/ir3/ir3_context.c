@@ -50,6 +50,8 @@ ir3_context_init(struct ir3_compiler *compiler, struct ir3_shader *shader,
       ctx->funcs = &ir3_a6xx_funcs;
    } else if (compiler->gen >= 4) {
       ctx->funcs = &ir3_a4xx_funcs;
+   } else if (compiler->gen == 3) {
+      ctx->funcs = &ir3_a3xx_funcs;
    }
 
    ctx->compiler = compiler;

@@ -200,6 +200,8 @@ class A3xxGPUInfo(GPUInfo):
             # Per-SP pvtmem size the blob programs, in units of per-fiber size.
             fibers_per_sp = 512,
             threadsize_base = 8,
+            # The blob has workgroups of up to 256 invocations with a barrier.
+            max_waves = 32,
             reg_size_vec4 = 96, # TODO: confirm this
             gmem_size = gmem_size,
         )

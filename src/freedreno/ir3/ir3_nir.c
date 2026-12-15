@@ -1359,6 +1359,9 @@ ir3_nir_post_finalize(struct ir3_shader *shader)
    if (compiler->gen >= 6)
       OPT(s, ir3_nir_lower_ssbo_size, compiler->options.storage_16bit ? 1 : 2);
 
+   if (compiler->gen == 3)
+      OPT(s, ir3_a3xx_nir_lower_shared_atomics);
+
    struct ir3_optimize_options optimize_options = {};
    ir3_optimize_loop(compiler, &optimize_options, s);
 }
@@ -1445,7 +1448,7 @@ ir3_mem_access_size_align(nir_intrinsic_op intrin, uint8_t bytes,
    };
 }
 
-/* Adreno 5xx: the storage buffers and the global memory are only accessed
+/* Adreno 3xx and 5xx: the storage buffers and the global memory are only accessed
  * 32 bits at a time, the smaller stores being atomics on the dword
  */
 static nir_mem_access_size_align
@@ -1871,7 +1874,7 @@ ir3_nir_lower_variant(struct ir3_shader_variant *so,
                nir_var_function_temp | nir_var_mem_ssbo | nir_var_mem_global,
       .callback = ir3_mem_access_size_align,
    };
-   if (so->compiler->gen == 5) {
+   if (so->compiler->gen == 5 || so->compiler->gen == 3) {
       mem_bit_size_options.callback = ir3_a5xx_mem_access_size_align;
       mem_bit_size_options.may_lower_unaligned_stores_to_atomics = true;
    }
