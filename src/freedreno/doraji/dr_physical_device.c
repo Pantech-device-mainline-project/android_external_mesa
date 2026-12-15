@@ -240,6 +240,7 @@ dr_a3xx_get_features(const struct dr_physical_device *pdev,
       .robustBufferAccess = true,
       .fullDrawIndexUint32 = true,
       .independentBlend = true,
+      .shaderStorageImageExtendedFormats = true,
 
       /* Vulkan 1.1: of multiview, the draws repeated for each view */
       .multiview = true,

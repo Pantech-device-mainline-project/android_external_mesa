@@ -516,15 +516,18 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
     */
    const bool a3xx = dev->pdev->info->chip == 3;
    const uint32_t ssbos = shader->slots.count[DR_SLOT_SSBO];
+   const uint32_t images = shader->slots.count[DR_SLOT_IMAGE];
+   const uint32_t storage_dw =
+      ssbos * DR_A3XX_SSBO_DW + images * DR_A3XX_IMAGE_DW;
    const bool check_ubos =
       a3xx && info->stage == MESA_SHADER_COMPUTE &&
       shader->slots.count[DR_SLOT_UBO] && info->robustness &&
       info->robustness->uniform_buffers !=
          VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT;
-   if (a3xx && (ssbos || check_ubos)) {
+   if (a3xx && (storage_dw || check_ubos)) {
       const uint32_t ubos = check_ubos ? shader->slots.count[DR_SLOT_UBO] : 0;
       ir3_const_alloc(&const_allocs, IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET,
-                      DIV_ROUND_UP(ssbos * DR_A3XX_SSBO_DW + ubos, 4), 1);
+                      DIV_ROUND_UP(storage_dw + ubos, 4), 1);
    }
 
    NIR_PASS(_, nir, nir_lower_explicit_io,
@@ -536,10 +539,16 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
                   .offset_vec4);
       nir->info.num_ssbos = 0;
    }
+   if (a3xx && images) {
+      NIR_PASS(_, nir, dr_a3xx_nir_lower_images,
+               const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
+                        .offset_vec4 * 4 + ssbos * DR_A3XX_SSBO_DW);
+      nir->info.num_images = 0;
+   }
    if (check_ubos) {
       NIR_PASS(_, nir, dr_a3xx_nir_check_ubos,
                const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
-                        .offset_vec4 * 4 + ssbos * DR_A3XX_SSBO_DW);
+                        .offset_vec4 * 4 + storage_dw);
    }
    if (a3xx)
       NIR_PASS(_, nir, dr_a3xx_nir_lower_global);

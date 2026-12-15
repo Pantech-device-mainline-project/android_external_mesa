@@ -11,9 +11,17 @@
 #include "vk_descriptors.h"
 #include "vk_format.h"
 
+#include "dr_a3xx.h"
 #include "dr_buffer.h"
 #include "dr_device.h"
 #include "dr_formats.h"
+#include "dr_physical_device.h"
+
+static bool
+dr_device_is_a3xx(const struct vk_device *vk)
+{
+   return container_of(vk, struct dr_device, vk)->pdev->info->chip == 3;
+}
 
 static uint32_t
 dr_descriptor_stride(VkDescriptorType type)
@@ -341,6 +349,12 @@ dr_image_view_storage_desc(struct dr_image_desc *desc,
                            const struct dr_image_view *view,
                            const struct dr_image *image)
 {
+   if (dr_device_is_a3xx(view->vk.base.device)) {
+      memset(desc, 0, sizeof(*desc));
+      dr_a3xx_image_storage_desc(desc->view, view, image);
+      return;
+   }
+
    const struct fdl_layout *layout = &image->layout[0];
    const uint32_t level = view->vk.base_mip_level;
    const enum pipe_format format = view->format;
@@ -502,6 +516,10 @@ dr_write_descriptor(struct dr_descriptor_set *set, uint32_t binding,
 
       if (!view) {
          memset(d, 0, sizeof(*d));
+      } else if (type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER &&
+                 dr_device_is_a3xx(view->vk.base.device)) {
+         memset(d, 0, sizeof(*d));
+         dr_a3xx_buffer_storage_desc(d->view, view);
       } else if (type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {
          dr_buffer_view_storage_desc(d,
                                      vk_format_to_pipe_format(view->vk.format),
