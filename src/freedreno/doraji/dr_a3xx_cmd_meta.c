@@ -206,7 +206,8 @@ build_patch_draw(bool indexed)
       nir_iadd_imm(b, ib, offsetof(struct dr_a3xx_draw_ib, field)),         \
       .align_mul = 4)
 
-   nir_def *src = PUSH(src);
+   nir_def *info = nir_load_global(b, 4, 32, PUSH(info), .align_mul = 4);
+   nir_def *src = nir_channel(b, info, 0);
    nir_def *cmd = nir_load_global(b, 4, 32, src, .align_mul = 4);
    nir_def *count = nir_channel(b, cmd, 0);
    nir_def *instances = nir_channel(b, cmd, 1);
@@ -223,7 +224,21 @@ build_patch_draw(bool indexed)
    nir_def *fetch_count = PUSH(fetch_count);
    nir_def *fetches = ib;
    ib = nir_iadd(b, ib, nir_imul_imm(b, fetch_count, 12));
-   nir_def *done = nir_imul_imm(b, chunk, DR_A3XX_DRAW_INSTANCES);
+   nir_def *before = nir_channel(b, info, 1);
+   nir_def *done =
+      nir_iadd(b, before, nir_imul_imm(b, chunk, DR_A3XX_DRAW_INSTANCES));
+
+   nir_push_if(b, nir_ieq_imm(b, chunk, 0));
+   {
+      nir_def *end = nir_iadd(
+         b, before, nir_imul_imm(b, PUSH(chunks), DR_A3XX_DRAW_INSTANCES));
+      nir_def *more = nir_iand(b, nir_ine_imm(b, count, 0),
+                               nir_ult(b, end, instances));
+      nir_store_global(b, nir_b2i32(b, more), nir_channel(b, info, 3),
+                       .align_mul = 4);
+   }
+   nir_pop_if(b, NULL);
+
    nir_def *none = nir_ior(b, nir_ieq_imm(b, count, 0),
                            nir_uge(b, done, instances));
    nir_def *n = nir_umin(b, nir_isub(b, instances, done),
@@ -276,6 +291,7 @@ build_patch_draw(bool indexed)
    STORE(vertex_base, vertex_base);
    STORE(params[IR3_DP_VS(vtxid_base)], vertex_base);
    STORE(params[IR3_DP_VS(instid_base)], first_instance);
+   STORE(params[IR3_DP_VS(draw_id)], nir_channel(b, info, 2));
    STORE(initiator, nir_ior(b, PUSH(initiator),
                             nir_ishl_imm(b, nir_iadd_imm(b, n, -1), 24)));
    STORE(count, count);
@@ -575,7 +591,8 @@ dr_a3xx_meta_patch_draw(struct dr_cmd_buffer *cmd, bool indexed,
    dr_a3xx_meta_dispatch(cmd,
                          indexed ? DR_A3XX_META_PATCH_DRAW_INDEXED
                                  : DR_A3XX_META_PATCH_DRAW,
-                         args, sizeof(*args), 1, 1, 1);
+                         args, sizeof(*args),
+                         args->chunks / DR_A3XX_DRAW_IB_CHUNKS, 1, 1);
    dr_a3xx_meta_end(cmd, &save);
 }
 

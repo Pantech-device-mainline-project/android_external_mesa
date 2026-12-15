@@ -1194,86 +1194,28 @@ dr_a3xx_draw_view(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
    }
 }
 
-/* a3xx has no packet for them: a shader writes those of each draw, with the
- * instances in parts. TODO: more than 4096 of them, and the end of an instanced
- * attribute in the middle of a part
- */
+/* What is the same in all the draws of them, the shader writing the rest */
 static void
-dr_a3xx_draw_indirect_view(struct dr_cmd_buffer *cmd, bool indexed,
-                           uint32_t src, uint32_t draw_count, uint32_t stride)
+dr_a3xx_init_draw_ibs(struct dr_cmd_buffer *cmd, bool indexed,
+                      const struct ir3_shader_variant *vs, char *ibs,
+                      uint32_t ib_stride, uint32_t count)
 {
-   struct dr_cs *cs = &cmd->cs;
-   const uint32_t chunks = DR_A3XX_DRAW_IB_CHUNKS;
-   uint64_t iova;
-
-   if (!draw_count || !cmd->state.shaders[MESA_SHADER_VERTEX] ||
-       !cmd->state.render.active)
-      return;
-
-   const struct ir3_shader_variant *vs =
-      cmd->state.shaders[MESA_SHADER_VERTEX]->variant;
-
-   const uint32_t initiator = dr_a3xx_draw_initiator(cmd, vs, indexed);
-
-   /* what the vertex input is, before the dispatches */
-   dr_a3xx_draw_state(cmd, indexed);
    const uint32_t instanced = cmd->state.instanced;
-   const uint32_t fetch_count = util_bitcount(instanced);
-   const uint32_t fetch_size = fetch_count * 3 * sizeof(uint32_t);
-   const uint32_t ib_stride = fetch_size + sizeof(struct dr_a3xx_draw_ib);
-   uint64_t fetch_iova = 0;
-
-   if (fetch_count) {
-      struct dr_a3xx_fetch *fetch =
-         dr_cmd_alloc(cmd, fetch_count * sizeof(*fetch), 16, &fetch_iova);
-      if (!fetch)
-         return;
-      u_foreach_bit(j, instanced)
-         *fetch++ = cmd->state.fetch[j];
-   }
-
-   char *ibs = dr_cmd_alloc(cmd, draw_count * chunks * ib_stride, 32, &iova);
-   if (!ibs)
-      return;
-
-   for (uint32_t i = 0; i < draw_count; i++) {
-      const struct dr_a3xx_patch_draw args = {
-         .src = src + i * stride,
-         .ib = iova + i * chunks * ib_stride,
-         .ib_stride = ib_stride,
-         .fetch_iova = fetch_iova,
-         .fetch_count = fetch_count,
-         .zero_iova = dr_global_iova(cs->dev, zero),
-         .initiator = initiator,
-         .index_iova = cmd->state.index_iova,
-         .index_size = cmd->state.index_size,
-         .index_bytes = cmd->state.index_bytes,
-      };
-      dr_a3xx_meta_patch_draw(cmd, indexed, &args);
-   }
-
-   /* out of UCHE before the CP reads them, and the state of the render pass
-    * after that of the dispatches
-    */
-   dr_a3xx_emit_draw_init(cs);
-   dr_a3xx_emit_render_targets(cmd);
-   dr_a3xx_draw_state(cmd, indexed);
-
    const struct ir3_const_allocation *alloc =
       &ir3_const_state(vs)->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS];
    const uint32_t params_vec4 =
       !alloc->size_vec4 || alloc->offset_vec4 >= vs->constlen
          ? 0 : MIN2(2, vs->constlen - alloc->offset_vec4);
 
-   for (uint32_t i = 0; i < draw_count * chunks; i++) {
+   for (uint32_t i = 0; i < count; i++) {
       uint32_t *fetch = (uint32_t *)(ibs + i * ib_stride);
-      struct dr_a3xx_draw_ib *ib =
-         (struct dr_a3xx_draw_ib *)((char *)fetch + fetch_size);
 
       u_foreach_bit(j, instanced) {
          fetch[0] = pm4_pkt0_hdr(REG_A3XX_VFD_FETCH(j), 2);
          fetch += 3;
       }
+
+      struct dr_a3xx_draw_ib *ib = (struct dr_a3xx_draw_ib *)fetch;
       *ib = (struct dr_a3xx_draw_ib) {
          .hdr = pm4_pkt3_hdr(CP_NOP, sizeof(*ib) / 4 - 1),
          .index_max = cmd->state.max_vertex,
@@ -1291,7 +1233,6 @@ dr_a3xx_draw_indirect_view(struct dr_cmd_buffer *cmd, bool indexed,
             CP_LOAD_STATE_0_STATE_BLOCK(SB_VERT_SHADER) |
             CP_LOAD_STATE_0_NUM_UNIT(params_vec4 * 2);
          ib->params_hdr[2] = CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS);
-         ib->params[IR3_DP_VS(draw_id)] = i / chunks;
          if (params_vec4 == 2) {
             ib->params[IR3_DP_VS(is_indexed_draw)] = indexed ? ~0u : 0;
             ib->params[IR3_DP_VS(view_index)] = cmd->state.render.view;
@@ -1301,16 +1242,172 @@ dr_a3xx_draw_indirect_view(struct dr_cmd_buffer *cmd, bool indexed,
          }
       }
    }
+}
+
+static void
+dr_a3xx_emit_ib(struct dr_cs *cs, uint32_t iova, uint32_t size_dw)
+{
+   dr_cs_pkt3(cs, CP_INDIRECT_BUFFER_PFD, 2);
+   dr_cs_emit(cs, iova);
+   dr_cs_emit(cs, size_dw);
+   dr_cs_reserve(cs, 1);
+   dr_cs_emit(cs, CP_TYPE2_PKT);
+}
+
+/* The instances past the first chunks of an indirect draw, which the CP skips
+ * unless the shader found some: for each pass, the commands in cmd->rp_ibs,
+ * which write the chunks at ibs for what the CP puts in pass_iova, and those
+ * chunks.
+ */
+static void
+dr_a3xx_emit_more_draws(struct dr_cmd_buffer *cmd,
+                        const struct dr_a3xx_draw_info *info,
+                        uint32_t pass_iova, uint32_t ibs, uint32_t ibs_dw)
+{
+   struct dr_cs *cs = &cmd->cs;
+   const uint32_t info_dw = sizeof(*info) / 4;
+   const uint32_t body_dw =
+      2 + info_dw +
+      4 * util_dynarray_num_elements(&cmd->rp_ibs, struct dr_cs_ib) + 2 + 4;
+
+   for (uint32_t i = 0; i < DR_A3XX_DRAW_MORE_PASSES; i++) {
+      struct dr_a3xx_draw_info pass = *info;
+      pass.done = (DR_A3XX_DRAW_IB_CHUNKS + i * DR_A3XX_DRAW_MORE_CHUNKS) *
+                  DR_A3XX_DRAW_INSTANCES;
+
+      /* what is skipped has to be in one chunk */
+      dr_cs_reserve(cs, 2 + 5 + body_dw);
+      dr_cs_pkt3(cs, CP_WAIT_FOR_ME, 1);
+      dr_cs_emit(cs, 0);
+      dr_cs_pkt3(cs, CP_COND_EXEC, 4);
+      dr_cs_emit(cs, info->more >> 2);
+      dr_cs_emit(cs, info->more >> 2);
+      dr_cs_emit(cs, 0xffff);
+      dr_cs_emit(cs, body_dw);
+
+      ASSERTED const uint32_t *start = cs->cur;
+      dr_cs_pkt3(cs, CP_MEM_WRITE, 1 + info_dw);
+      dr_cs_emit(cs, pass_iova);
+      for (uint32_t j = 0; j < info_dw; j++)
+         dr_cs_emit(cs, ((const uint32_t *)&pass)[j]);
+      util_dynarray_foreach(&cmd->rp_ibs, struct dr_cs_ib, ib)
+         dr_a3xx_emit_ib(cs, ib->iova, ib->size_dw);
+      dr_cs_pkt3(cs, CP_WAIT_FOR_ME, 1);
+      dr_cs_emit(cs, 0);
+      dr_a3xx_emit_ib(cs, ibs, ibs_dw);
+      assert(!start || cs->cur - start == body_dw);
+   }
+}
+
+/* a3xx has no packet for them: a shader writes those of each draw, with the
+ * instances in parts. TODO: more than 266240 of them, and the end of an
+ * instanced attribute in the middle of a part
+ */
+static void
+dr_a3xx_draw_indirect_view(struct dr_cmd_buffer *cmd, bool indexed,
+                           uint32_t src, uint32_t draw_count, uint32_t stride)
+{
+   struct dr_cs *cs = &cmd->cs;
+   const uint32_t chunks = DR_A3XX_DRAW_IB_CHUNKS;
+   uint64_t iova, more_iova, info_iova;
+
+   if (!draw_count || !cmd->state.shaders[MESA_SHADER_VERTEX] ||
+       !cmd->state.render.active)
+      return;
+
+   const struct ir3_shader_variant *vs =
+      cmd->state.shaders[MESA_SHADER_VERTEX]->variant;
+
+   /* what the vertex input is, before the dispatches */
+   dr_a3xx_draw_state(cmd, indexed);
+   const uint32_t instanced = cmd->state.instanced;
+   const uint32_t fetch_count = util_bitcount(instanced);
+   const uint32_t ib_stride =
+      fetch_count * 3 * sizeof(uint32_t) + sizeof(struct dr_a3xx_draw_ib);
+   uint64_t fetch_iova = 0;
+
+   if (fetch_count) {
+      struct dr_a3xx_fetch *fetch =
+         dr_cmd_alloc(cmd, fetch_count * sizeof(*fetch), 16, &fetch_iova);
+      if (!fetch)
+         return;
+      u_foreach_bit(j, instanced)
+         *fetch++ = cmd->state.fetch[j];
+   }
+
+   char *ibs = dr_cmd_alloc(cmd, draw_count * chunks * ib_stride, 32, &iova);
+   char *more_ibs = dr_cmd_alloc(cmd, DR_A3XX_DRAW_MORE_CHUNKS * ib_stride, 32,
+                                 &more_iova);
+   /* that of each draw, that of the pass past the first chunks, then whether
+    * there are some in each draw
+    */
+   struct dr_a3xx_draw_info *info = dr_cmd_alloc(
+      cmd, (draw_count + 1) * sizeof(*info) + draw_count * sizeof(uint32_t),
+      16, &info_iova);
+   if (!ibs || !more_ibs || !info)
+      return;
+
+   const uint32_t pass_iova = info_iova + draw_count * sizeof(*info);
+   struct dr_a3xx_patch_draw args = {
+      .chunks = chunks,
+      .ib_stride = ib_stride,
+      .fetch_iova = fetch_iova,
+      .fetch_count = fetch_count,
+      .zero_iova = dr_global_iova(cs->dev, zero),
+      .initiator = dr_a3xx_draw_initiator(cmd, vs, indexed),
+      .index_iova = cmd->state.index_iova,
+      .index_size = cmd->state.index_size,
+      .index_bytes = cmd->state.index_bytes,
+   };
+
+   for (uint32_t i = 0; i < draw_count; i++) {
+      info[i] = (struct dr_a3xx_draw_info) {
+         .src = src + i * stride,
+         .draw_id = i,
+         .more = pass_iova + sizeof(*info) + i * sizeof(uint32_t),
+      };
+      args.info = info_iova + i * sizeof(*info);
+      args.ib = iova + i * chunks * ib_stride;
+      dr_a3xx_meta_patch_draw(cmd, indexed, &args);
+   }
+
+   /* out of UCHE before the CP reads them, and the state of the render pass
+    * after that of the dispatches
+    */
+   dr_a3xx_emit_draw_init(cs);
+   dr_a3xx_emit_render_targets(cmd);
+   dr_a3xx_draw_state(cmd, indexed);
+
+   dr_a3xx_init_draw_ibs(cmd, indexed, vs, ibs, ib_stride,
+                         draw_count * chunks);
+   dr_a3xx_init_draw_ibs(cmd, indexed, vs, more_ibs, ib_stride,
+                         DR_A3XX_DRAW_MORE_CHUNKS);
+
+   /* the same for the chunks past the first ones, recorded once, apart */
+   struct dr_cs main_cs = cmd->cs;
+   cmd->cs = cmd->rp_cs;
+   util_dynarray_clear(&cmd->rp_ibs);
+   dr_cs_ib_begin(cs, &cmd->rp_ibs);
+   args.info = pass_iova;
+   args.chunks = DR_A3XX_DRAW_MORE_CHUNKS;
+   args.ib = more_iova;
+   dr_a3xx_emit_flush_all(cs);
+   dr_a3xx_meta_patch_draw(cmd, indexed, &args);
+   dr_a3xx_emit_draw_init(cs);
+   dr_a3xx_emit_render_targets(cmd);
+   dr_a3xx_draw_state(cmd, indexed);
+   dr_cs_ib_end(cs);
+   cmd->rp_cs = cmd->cs;
+   cmd->cs = main_cs;
 
    /* not fetched before it is written */
    dr_cs_pkt3(cs, CP_WAIT_FOR_ME, 1);
    dr_cs_emit(cs, 0);
    for (uint32_t i = 0; i < draw_count; i++) {
-      dr_cs_pkt3(cs, CP_INDIRECT_BUFFER_PFD, 2);
-      dr_cs_emit(cs, iova + i * chunks * ib_stride);
-      dr_cs_emit(cs, chunks * ib_stride / 4);
-      dr_cs_reserve(cs, 1);
-      dr_cs_emit(cs, CP_TYPE2_PKT);
+      dr_a3xx_emit_ib(cs, iova + i * chunks * ib_stride,
+                      chunks * ib_stride / 4);
+      dr_a3xx_emit_more_draws(cmd, &info[i], pass_iova, more_iova,
+                              DR_A3XX_DRAW_MORE_CHUNKS * ib_stride / 4);
    }
 
    /* the instanced attributes are of the last of them */

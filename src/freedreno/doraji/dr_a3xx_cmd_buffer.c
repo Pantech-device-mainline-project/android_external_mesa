@@ -69,6 +69,8 @@ dr_a3xx_EndCommandBuffer(VkCommandBuffer commandBuffer)
    dr_cs_flush(&cmd->cs);
    if (cmd->cs.status != VK_SUCCESS)
       vk_command_buffer_set_error(&cmd->vk, cmd->cs.status);
+   if (cmd->rp_cs.status != VK_SUCCESS)
+      vk_command_buffer_set_error(&cmd->vk, cmd->rp_cs.status);
 
    return vk_command_buffer_end(&cmd->vk);
 }

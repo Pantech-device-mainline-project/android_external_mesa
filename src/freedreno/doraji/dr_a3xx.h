@@ -113,6 +113,12 @@ struct dr_a3xx_dispatch_ib {
 #define DR_A3XX_DRAW_INSTANCES 256
 #define DR_A3XX_DRAW_IB_CHUNKS 16
 
+/* Those past the first chunks are written over each other, this many at a
+ * time, as often as there is a pass recorded for it: 266240 instances in all
+ */
+#define DR_A3XX_DRAW_MORE_CHUNKS 128
+#define DR_A3XX_DRAW_MORE_PASSES 8
+
 struct dr_a3xx_draw_ib {
    uint32_t hdr; /* from VFD_INDEX_MIN on, or CP_NOP over it all */
    uint32_t index_min;
@@ -129,11 +135,20 @@ struct dr_a3xx_draw_ib {
    uint32_t index_bytes;
 };
 
+/* which draw they are of, in memory for the CP to write */
+struct dr_a3xx_draw_info {
+   uint32_t src;
+   uint32_t done; /* the instances before */
+   uint32_t draw_id;
+   uint32_t more; /* where the shader writes whether there are others after */
+};
+
 /* what the shader that writes them is given: before each is a CP_TYPE0 of
  * three dwords for each VFD_FETCH of an instanced attribute
  */
 struct dr_a3xx_patch_draw {
-   uint32_t src;
+   uint32_t info; /* struct dr_a3xx_draw_info */
+   uint32_t chunks;
    uint32_t ib;
    uint32_t ib_stride;
    uint32_t fetch_iova; /* struct dr_a3xx_fetch */
