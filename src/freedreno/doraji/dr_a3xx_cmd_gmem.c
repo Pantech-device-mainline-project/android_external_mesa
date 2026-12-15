@@ -16,6 +16,10 @@
  * What cannot be repeated for each tile, or needs IBs of its own, takes the
  * render pass out of it: dr_a3xx_render_sysmem() calls what there is of it and
  * the rest follows in the command stream.
+ *
+ * Those with a depth attachment, the 3D ones, have a binning pass before the
+ * tiles, which finds what each of them sees of each draw.  Its draws are
+ * recorded besides the others, without a fragment shader.
  */
 
 #include "dr_a3xx.h"
@@ -29,6 +33,7 @@
 #include "vk_meta.h"
 #include "vk_render_pass.h"
 
+#include "dr_bo.h"
 #include "dr_descriptor_set.h"
 #include "dr_device.h"
 #include "dr_image.h"
@@ -36,6 +41,11 @@
 
 DEBUG_GET_ONCE_BOOL_OPTION(sysmem, "DORAJI_SYSMEM", false)
 DEBUG_GET_ONCE_BOOL_OPTION(gmem, "DORAJI_GMEM", false)
+DEBUG_GET_ONCE_BOOL_OPTION(nobin, "DORAJI_NOBIN", false)
+
+/* The pipes of the binning pass, and the bytes of the stream of each */
+#define DR_A3XX_VSC_PIPES     8
+#define DR_A3XX_VSC_PIPE_SIZE 0x40000
 
 /* RB_COPY_CONTROL has the address in GMEM in units of it */
 #define DR_A3XX_GMEM_ALIGN 0x4000
@@ -44,6 +54,12 @@ DEBUG_GET_ONCE_BOOL_OPTION(gmem, "DORAJI_GMEM", false)
  * have for GMEM, as Gallium (fd_autotune)
  */
 #define DR_A3XX_GMEM_MIN_DRAWS 6
+
+/* The vertices that all the tiles draw again without a binning pass, for which
+ * GMEM still takes less time than the memory: 64 draws over 1080x1920 with a
+ * depth buffer take as long in both with about 100000
+ */
+#define DR_A3XX_GMEM_MAX_VERTICES 65536
 
 static void
 dr_a3xx_rp_swap(struct dr_cmd_buffer *cmd)
@@ -150,6 +166,21 @@ dr_a3xx_render_begin(struct dr_cmd_buffer *cmd)
    dr_a3xx_rp_swap(cmd);
    cmd->rp_recording = true;
    dr_cs_ib_begin(&cmd->cs, &cmd->rp_ibs);
+
+   if (r->depth && !debug_get_option_nobin()) {
+      util_dynarray_clear(&cmd->bin_ibs);
+      util_dynarray_clear(&cmd->rp_draws);
+      cmd->rp_binning = true;
+      dr_cs_ib_begin(&cmd->bin_cs, &cmd->bin_ibs);
+   }
+}
+
+static void
+dr_a3xx_end_binning(struct dr_cmd_buffer *cmd)
+{
+   if (cmd->rp_binning)
+      dr_cs_ib_end(&cmd->bin_cs);
+   cmd->rp_binning = false;
 }
 
 /* What there is of the render pass, in memory, and the rest too */
@@ -159,6 +190,7 @@ dr_a3xx_render_sysmem(struct dr_cmd_buffer *cmd)
    if (!cmd->rp_recording)
       return;
 
+   dr_a3xx_end_binning(cmd);
    dr_cs_ib_end(&cmd->cs);
    dr_a3xx_rp_swap(cmd);
    cmd->rp_recording = false;
@@ -669,7 +701,7 @@ dr_a3xx_record_stores(struct dr_cmd_buffer *cmd, const struct dr_render_state *r
 }
 
 static bool
-dr_a3xx_use_gmem(const struct dr_render_state *r)
+dr_a3xx_use_gmem(const struct dr_render_state *r, bool binning)
 {
    const struct dr_image_view *zs = r->depth ? r->depth : r->stencil;
 
@@ -678,8 +710,144 @@ dr_a3xx_use_gmem(const struct dr_render_state *r)
        dr_a3xx_zs_loads(r))
       return false;
 
-   return debug_get_option_gmem() || r->gmem_reason ||
-          r->draws >= DR_A3XX_GMEM_MIN_DRAWS;
+   if (debug_get_option_gmem())
+      return true;
+   if (!binning && r->vertices > DR_A3XX_GMEM_MAX_VERTICES)
+      return false;
+   return r->gmem_reason || r->draws >= DR_A3XX_GMEM_MIN_DRAWS;
+}
+
+/*
+ * The binning
+ */
+
+/* how many tiles across and down each pipe has (fd_gmem.c) */
+struct dr_a3xx_vsc {
+   uint32_t tpx, tpy;
+};
+
+static struct dr_bo *
+dr_a3xx_vsc_bo(struct dr_device *dev)
+{
+   struct dr_bo *bo;
+
+   simple_mtx_lock(&dev->vsc_mutex);
+   /* the streams, then the size of each */
+   if (!dev->vsc_bo && !dev->vsc_failed &&
+       dr_bo_create(dev, DR_A3XX_VSC_PIPES * DR_A3XX_VSC_PIPE_SIZE + 4096,
+                    "vsc", &dev->vsc_bo) != VK_SUCCESS) {
+      dev->vsc_bo = NULL;
+      dev->vsc_failed = true;
+   }
+   bo = dev->vsc_bo;
+   simple_mtx_unlock(&dev->vsc_mutex);
+
+   return bo;
+}
+
+/* Whether the tiles are binned: they are to begin at 0,0 for it, as Gallium */
+static bool
+dr_a3xx_use_binning(struct dr_cmd_buffer *cmd, const struct dr_a3xx_tiles *t,
+                    struct dr_a3xx_vsc *v)
+{
+   if (!cmd->rp_binning || t->x || t->y || t->nx * t->ny <= 2)
+      return false;
+
+   v->tpx = v->tpy = 1;
+   while (DIV_ROUND_UP(t->ny, v->tpy) > DR_A3XX_VSC_PIPES)
+      v->tpy += 2;
+   while (DIV_ROUND_UP(t->ny, v->tpy) * DIV_ROUND_UP(t->nx, v->tpx) >
+          DR_A3XX_VSC_PIPES)
+      v->tpx++;
+
+   return v->tpx * v->tpy <= 32 && v->tpx <= 15 && v->tpy <= 15 &&
+          dr_a3xx_vsc_bo(cmd->cs.dev);
+}
+
+static void
+dr_a3xx_binning_pass(struct dr_cmd_buffer *cmd, const struct dr_render_state *r,
+                     const struct dr_a3xx_tiles *t, const struct dr_a3xx_vsc *v)
+{
+   const uint32_t iova = cmd->cs.dev->vsc_bo->iova;
+   struct dr_cs *cs = &cmd->cs;
+
+   dr_cs_reg0(cs, REG_A3XX_VSC_SIZE_ADDRESS,
+              iova + DR_A3XX_VSC_PIPES * DR_A3XX_VSC_PIPE_SIZE);
+   for (uint32_t i = 0; i < DR_A3XX_VSC_PIPES; i++) {
+      const uint32_t px = DIV_ROUND_UP(t->nx, v->tpx);
+      const uint32_t x = (i % px) * v->tpx, y = (i / px) * v->tpy;
+
+      dr_cs_pkt0(cs, REG_A3XX_VSC_PIPE(i), 3);
+      dr_cs_emit(cs, y >= t->ny ? 0 :
+                 A3XX_VSC_PIPE_CONFIG_X(x) | A3XX_VSC_PIPE_CONFIG_Y(y) |
+                 A3XX_VSC_PIPE_CONFIG_W(MIN2(v->tpx, t->nx - x)) |
+                 A3XX_VSC_PIPE_CONFIG_H(MIN2(v->tpy, t->ny - y)));
+      dr_cs_emit(cs, iova + i * DR_A3XX_VSC_PIPE_SIZE);
+      dr_cs_emit(cs, DR_A3XX_VSC_PIPE_SIZE - 32);
+   }
+
+   dr_cs_reg0(cs, REG_A3XX_VSC_BIN_CONTROL,
+              A3XX_VSC_BIN_CONTROL_BINNING_ENABLE);
+   dr_a3xx_emit_modes(cs, RB_TILING_PASS, 1);
+   dr_cs_reg0(cs, REG_A3XX_RB_RENDER_CONTROL,
+              A3XX_RB_RENDER_CONTROL_DISABLE_COLOR_PIPE |
+              A3XX_RB_RENDER_CONTROL_BIN_WIDTH(r->gmem.bin_w));
+   dr_cs_reg0(cs, REG_A3XX_RB_MSAA_CONTROL,
+              A3XX_RB_MSAA_CONTROL_DISABLE |
+              A3XX_RB_MSAA_CONTROL_SAMPLES(MSAA_ONE) |
+              A3XX_RB_MSAA_CONTROL_SAMPLE_MASK(0xffff));
+   dr_cs_reg0(cs, REG_A3XX_RB_DEPTH_CONTROL, 0);
+   dr_cs_reg0(cs, REG_A3XX_RB_STENCIL_CONTROL, 0);
+   dr_cs_reg0(cs, REG_A3XX_RB_WINDOW_OFFSET, 0);
+   dr_cs_reg0(cs, REG_A3XX_RB_LRZ_VSC_CONTROL,
+              A3XX_RB_LRZ_VSC_CONTROL_BINNING_ENABLE);
+   dr_cs_pkt0(cs, REG_A3XX_GRAS_SC_SCREEN_SCISSOR_TL, 2);
+   dr_cs_emit(cs, 0);
+   dr_cs_emit(cs, A3XX_GRAS_SC_SCREEN_SCISSOR_BR_X(t->x2 - 1) |
+                  A3XX_GRAS_SC_SCREEN_SCISSOR_BR_Y(t->y2 - 1));
+   for (uint32_t i = 0; i < DR_A3XX_MAX_RTS; i++)
+      dr_cs_reg0(cs, REG_A3XX_RB_MRT_CONTROL(i), 0);
+   dr_cs_reg0(cs, REG_A3XX_PC_VSTREAM_CONTROL,
+              A3XX_PC_VSTREAM_CONTROL_SIZE(1) | A3XX_PC_VSTREAM_CONTROL_N(0));
+
+   dr_a3xx_call_ibs(cs, &cmd->bin_ibs);
+
+   dr_a3xx_wfi(cs);
+   dr_cs_reg0(cs, REG_A3XX_VSC_BIN_CONTROL, 0);
+   dr_cs_reg0(cs, REG_A3XX_RB_LRZ_VSC_CONTROL, 0);
+   dr_a3xx_emit_modes(cs, RB_RENDERING_PASS, r->color_count);
+   dr_cs_pkt3(cs, CP_EVENT_WRITE, 1);
+   dr_cs_emit(cs, CACHE_FLUSH);
+   dr_a3xx_wfi(cs);
+   /* the CP reads the sizes ahead otherwise, as Gallium */
+   dr_cs_pkt3(cs, CP_NOP, 4);
+   for (uint32_t i = 0; i < 4; i++)
+      dr_cs_emit(cs, 0);
+   dr_a3xx_wfi(cs);
+}
+
+/* The stream that the draws in the tile read */
+static void
+dr_a3xx_emit_tile_stream(struct dr_cmd_buffer *cmd,
+                         const struct dr_a3xx_tiles *t,
+                         const struct dr_a3xx_vsc *v, uint32_t tx, uint32_t ty)
+{
+   const uint32_t iova = cmd->cs.dev->vsc_bo->iova;
+   const uint32_t px = tx / v->tpx, py = ty / v->tpy;
+   const uint32_t pipe = py * DIV_ROUND_UP(t->nx, v->tpx) + px;
+   const uint32_t w = MIN2(v->tpx, t->nx - px * v->tpx);
+   const uint32_t h = MIN2(v->tpy, t->ny - py * v->tpy);
+   struct dr_cs *cs = &cmd->cs;
+
+   dr_cs_pkt3(cs, CP_EVENT_WRITE, 1);
+   dr_cs_emit(cs, HLSQ_FLUSH);
+   dr_a3xx_wfi(cs);
+   dr_cs_reg0(cs, REG_A3XX_PC_VSTREAM_CONTROL,
+              A3XX_PC_VSTREAM_CONTROL_SIZE(w * h) |
+              A3XX_PC_VSTREAM_CONTROL_N((ty % v->tpy) * w + tx % v->tpx));
+   dr_cs_pkt3(cs, CP_SET_BIN_DATA, 2);
+   dr_cs_emit(cs, iova + pipe * DR_A3XX_VSC_PIPE_SIZE);
+   dr_cs_emit(cs, iova + DR_A3XX_VSC_PIPES * DR_A3XX_VSC_PIPE_SIZE + pipe * 4);
 }
 
 /* The render pass recorded apart, in memory or in GMEM */
@@ -691,8 +859,12 @@ dr_a3xx_render_end(struct dr_cmd_buffer *cmd)
    if (!cmd->rp_recording)
       return;
 
-   if (!dr_a3xx_use_gmem(&cmd->state.render) ||
-       !dr_a3xx_layout_tiles(cmd, &t)) {
+   struct dr_a3xx_vsc vsc;
+   const bool fits = dr_a3xx_layout_tiles(cmd, &t);
+   const bool binning = fits && dr_a3xx_use_binning(cmd, &t, &vsc);
+   if (!fits ||
+       !dr_a3xx_use_gmem(&cmd->state.render,
+                         binning || t.nx * t.ny <= 2)) {
       dr_a3xx_render_sysmem(cmd);
       return;
    }
@@ -703,6 +875,12 @@ dr_a3xx_render_end(struct dr_cmd_buffer *cmd)
                             A3XX_RB_RENDER_CONTROL_BIN_WIDTH(r.gmem.bin_w);
    struct util_dynarray loads = { 0 }, stores = { 0 };
    struct dr_meta_save save;
+
+   dr_a3xx_end_binning(cmd);
+   if (binning) {
+      util_dynarray_foreach(&cmd->rp_draws, uint32_t *, dw)
+         **dw |= USE_VISIBILITY << 9;
+   }
 
    dr_cs_ib_end(&cmd->cs);
    dr_a3xx_patch_rp(cmd, control);
@@ -736,6 +914,9 @@ dr_a3xx_render_end(struct dr_cmd_buffer *cmd)
    dr_cs_emit(cs, 0);
    dr_cs_emit(cs, 0);
 
+   if (binning)
+      dr_a3xx_binning_pass(cmd, &r, &t, &vsc);
+
    for (uint32_t ty = 0; ty < t.ny; ty++) {
       for (uint32_t tx = 0; tx < t.nx; tx++) {
          const uint32_t x1 = t.x + tx * r.gmem.bin_w;
@@ -753,9 +934,21 @@ dr_a3xx_render_end(struct dr_cmd_buffer *cmd)
                         A3XX_GRAS_SC_SCREEN_SCISSOR_BR_Y(y2));
 
          dr_a3xx_call_ibs(cs, &loads);
+         if (binning) {
+            dr_a3xx_emit_tile_stream(cmd, &t, &vsc, tx, ty);
+            dr_cs_pkt3(cs, CP_SET_BIN, 3);
+            dr_cs_emit(cs, 0);
+            dr_cs_emit(cs, CP_SET_BIN_1_X1(x1) | CP_SET_BIN_1_Y1(y1));
+            dr_cs_emit(cs, CP_SET_BIN_2_X2(x2) | CP_SET_BIN_2_Y2(y2));
+         }
          dr_a3xx_call_ibs(cs, &cmd->rp_ibs);
          dr_a3xx_call_ibs(cs, &stores);
       }
+   }
+
+   if (binning) {
+      dr_a3xx_wfi(cs);
+      dr_cs_reg0(cs, REG_A3XX_PC_VSTREAM_CONTROL, 0);
    }
 
    util_dynarray_fini(&loads);

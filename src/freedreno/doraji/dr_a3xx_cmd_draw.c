@@ -345,7 +345,7 @@ dr_a3xx_setup_stages(const struct dr_cmd_buffer *cmd, struct dr_a3xx_stage *vs,
 {
    vs->shader = cmd->state.shaders[MESA_SHADER_VERTEX];
    fs->shader = cmd->state.shaders[MESA_SHADER_FRAGMENT];
-   if (!fs->shader)
+   if (!fs->shader || cmd->rp_bin_pass)
       fs->shader = cmd->cs.dev->empty_fs;
 
    vs->v = vs->shader->variant;
@@ -407,7 +407,7 @@ dr_a3xx_emit_program(struct dr_cmd_buffer *cmd, const struct dr_a3xx_stage *s_vs
    const struct ir3_shader_variant *vs = s_vs->v, *fs = s_fs->v;
    const struct dr_render_state *r = &cmd->state.render;
    const uint32_t constmode = vs->constlen + fs->constlen > 256;
-   const uint32_t nr = r->color_count;
+   const uint32_t nr = cmd->rp_bin_pass ? 0 : r->color_count;
    struct dr_cs *cs = &cmd->cs;
 
    uint32_t pos_regid = ir3_find_output_regid(vs, VARYING_SLOT_POS);
@@ -1067,8 +1067,10 @@ dr_a3xx_draw_state(struct dr_cmd_buffer *cmd, bool indexed)
    struct dr_a3xx_stage vs, fs;
    dr_a3xx_setup_stages(cmd, &vs, &fs);
 
-   dr_a3xx_emit_blend(cmd, fs.v);
-   dr_a3xx_emit_depth_stencil(cmd, fs.v);
+   if (!cmd->rp_bin_pass) {
+      dr_a3xx_emit_blend(cmd, fs.v);
+      dr_a3xx_emit_depth_stencil(cmd, fs.v);
+   }
    dr_a3xx_emit_rasterizer(cmd, vs.v, fs.v, indexed);
    dr_a3xx_emit_viewport_scissor(cmd);
    dr_a3xx_emit_program(cmd, &vs, &fs);
@@ -1195,6 +1197,8 @@ dr_a3xx_draw_view(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
 
       dr_cs_pkt3(cs, CP_DRAW_INDX, indexed ? 5 : 3);
       dr_cs_emit(cs, 0);
+      if (cmd->rp_binning && !cmd->rp_bin_pass && cs->cur < cs->end)
+         util_dynarray_append(&cmd->rp_draws, cs->cur);
       dr_cs_emit(cs, initiator | (n - 1) << 24);
       dr_cs_emit(cs, count);
       if (indexed) {
@@ -1202,6 +1206,38 @@ dr_a3xx_draw_view(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
          dr_cs_emit(cs, MIN2(count, in_buffer - first) * bytes);
       }
    }
+}
+
+/* Again, for the binning pass: from the state the first one began with */
+static void
+dr_a3xx_draw_binned(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
+                    uint32_t instances, uint32_t first, int32_t vertex_offset,
+                    uint32_t first_instance, uint32_t draw_id)
+{
+   const struct vk_dynamic_graphics_state *dyn =
+      &cmd->vk.dynamic_graphics_state;
+   const bool dirty = cmd->state.dirty || !BITSET_IS_EMPTY(dyn->dirty) ||
+                      indexed != cmd->state.indexed;
+   const uint32_t fetch_instance = cmd->state.fetch_instance;
+
+   dr_a3xx_draw_view(cmd, indexed, count, instances, first, vertex_offset,
+                     first_instance, draw_id);
+   /* or out of GMEM meanwhile */
+   if (!cmd->rp_binning)
+      return;
+
+   if (dirty)
+      cmd->state.dirty = DR_DIRTY_ALL;
+   cmd->state.fetch_instance = fetch_instance;
+
+   struct dr_cs cs = cmd->cs;
+   cmd->cs = cmd->bin_cs;
+   cmd->rp_bin_pass = true;
+   dr_a3xx_draw_view(cmd, indexed, count, instances, first, vertex_offset,
+                     first_instance, draw_id);
+   cmd->rp_bin_pass = false;
+   cmd->bin_cs = cmd->cs;
+   cmd->cs = cs;
 }
 
 /* What is the same in all the draws of them, the shader writing the rest */
@@ -1494,6 +1530,7 @@ dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
    uint32_t views = cmd->state.render.view_mask;
 
    cmd->state.render.draws++;
+   cmd->state.render.vertices += (uint64_t)count * instances;
    do {
       if (views) {
          const uint32_t view = dr_a3xx_next_view(cmd, &views);
@@ -1501,8 +1538,12 @@ dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
             dr_a3xx_cmd_set_layer(cmd, view);
       }
       do {
-         dr_a3xx_draw_view(cmd, indexed, count, instances, first,
-                           vertex_offset, first_instance, draw_id);
+         if (cmd->rp_binning)
+            dr_a3xx_draw_binned(cmd, indexed, count, instances, first,
+                                vertex_offset, first_instance, draw_id);
+         else
+            dr_a3xx_draw_view(cmd, indexed, count, instances, first,
+                              vertex_offset, first_instance, draw_id);
       } while (dr_a3xx_next_window(cmd));
    } while (views);
 }

@@ -96,6 +96,7 @@ struct dr_render_state {
     * (blended, or tested)
     */
    uint32_t draws;
+   uint64_t vertices;
    bool gmem_reason;
 
    /* The clears of the load ops (dr_cmd_clear.c): those of the colour
@@ -228,8 +229,17 @@ struct dr_cmd_buffer {
    bool rp_recording;
    struct dr_cs rp_cs;
    struct util_dynarray rp_ibs;
-   /* a3xx: the dwords of it that depend on where it runs, uint32_t * */
+   /* a3xx: the dwords of it that depend on where it runs, uint32_t *, and
+    * its draws in the binning pass, recorded too when rp_binning: the mode of
+    * a draw is in its packet, in those of rp_draws.  rp_bin_pass while one is
+    * written, with cs and bin_cs swapped.
+    */
    struct util_dynarray rp_patches;
+   bool rp_binning;
+   bool rp_bin_pass;
+   struct dr_cs bin_cs;
+   struct util_dynarray bin_ibs;
+   struct util_dynarray rp_draws;
 
    /* Of a secondary within a render pass: where in cs it has barriers
     * (struct dr_cs_mark), at which the primary executing it copies back what

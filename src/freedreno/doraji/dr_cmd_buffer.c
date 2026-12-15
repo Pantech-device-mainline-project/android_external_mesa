@@ -91,6 +91,9 @@ dr_cmd_buffer_create(struct vk_command_pool *pool, VkCommandBufferLevel level,
    dr_cs_init(&cmd->rp_cs, dev, "render pass");
    util_dynarray_init(&cmd->rp_ibs, NULL);
    util_dynarray_init(&cmd->rp_patches, NULL);
+   dr_cs_init(&cmd->bin_cs, dev, "binning");
+   util_dynarray_init(&cmd->bin_ibs, NULL);
+   util_dynarray_init(&cmd->rp_draws, NULL);
    util_dynarray_init(&cmd->rp_barriers, NULL);
    util_dynarray_init(&cmd->upload.bos, NULL);
    util_dynarray_init(&cmd->push_sets, NULL);
@@ -116,6 +119,10 @@ dr_cmd_buffer_reset(struct vk_command_buffer *vk_cmd,
    dr_cs_reset(&cmd->rp_cs);
    util_dynarray_clear(&cmd->rp_ibs);
    util_dynarray_clear(&cmd->rp_patches);
+   cmd->rp_binning = false;
+   dr_cs_reset(&cmd->bin_cs);
+   util_dynarray_clear(&cmd->bin_ibs);
+   util_dynarray_clear(&cmd->rp_draws);
    util_dynarray_clear(&cmd->rp_barriers);
    dr_cmd_upload_reset(cmd);
    dr_cmd_push_sets_reset(cmd);
@@ -135,6 +142,9 @@ dr_cmd_buffer_destroy(struct vk_command_buffer *vk_cmd)
    dr_cs_finish(&cmd->rp_cs);
    util_dynarray_fini(&cmd->rp_ibs);
    util_dynarray_fini(&cmd->rp_patches);
+   dr_cs_finish(&cmd->bin_cs);
+   util_dynarray_fini(&cmd->bin_ibs);
+   util_dynarray_fini(&cmd->rp_draws);
    util_dynarray_fini(&cmd->rp_barriers);
    dr_cmd_upload_reset(cmd);
    util_dynarray_fini(&cmd->upload.bos);
