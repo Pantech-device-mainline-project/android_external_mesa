@@ -530,7 +530,8 @@ dr_a3xx_emit_program(struct dr_cmd_buffer *cmd, const struct dr_a3xx_stage *s_vs
    dr_cs_reg0(cs, REG_A3XX_SP_FS_OUTPUT_REG,
               COND(fs->writes_pos, A3XX_SP_FS_OUTPUT_REG_DEPTH_ENABLE) |
               A3XX_SP_FS_OUTPUT_REG_DEPTH_REGID(posz_regid) |
-              A3XX_SP_FS_OUTPUT_REG_MRT(MAX2(1, nr) - 1));
+              /* the second colour of the blending is as of another target */
+              A3XX_SP_FS_OUTPUT_REG_MRT(MAX2(1, nr) - 1 + fs->dual_src_blend));
    dr_cs_pkt0(cs, REG_A3XX_SP_FS_MRT_REG(0), DR_A3XX_MAX_RTS);
    for (uint32_t i = 0; i < DR_A3XX_MAX_RTS; i++) {
       const uint32_t reg = ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + i);

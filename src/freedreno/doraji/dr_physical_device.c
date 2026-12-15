@@ -243,6 +243,7 @@ dr_a3xx_get_features(const struct dr_physical_device *pdev,
       .robustBufferAccess = true,
       .fullDrawIndexUint32 = true,
       .independentBlend = true,
+      .dualSrcBlend = true,
       .shaderStorageImageExtendedFormats = true,
       .multiDrawIndirect = true,
       .drawIndirectFirstInstance = true,
@@ -694,7 +695,7 @@ dr_a3xx_limit_properties(struct vk_properties *props)
    props->maxImageArrayLayers = 256;
    props->maxColorAttachments = 4;
    props->maxFragmentOutputAttachments = 4;
-   props->maxFragmentDualSrcAttachments = 0;
+   props->maxFragmentDualSrcAttachments = 1;
    props->maxFragmentCombinedOutputResources = 4 + 4 + 4;
    /* 16 varyings */
    props->maxVertexOutputComponents = 64;
