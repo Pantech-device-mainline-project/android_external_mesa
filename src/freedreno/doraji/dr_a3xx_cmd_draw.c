@@ -503,6 +503,8 @@ dr_a3xx_emit_vertex_input(struct dr_cmd_buffer *cmd, const struct dr_shader *sha
    struct dr_cs *cs = &cmd->cs;
    uint32_t inputs[DR_A3XX_MAX_VBS], count = 0, total_in = 0;
 
+   cmd->state.max_vertex = ~0u;
+
    for (uint32_t i = 0; i < vs->inputs_count; i++) {
       if (vs->inputs[i].sysval || !vs->inputs[i].compmask ||
           count == ARRAY_SIZE(inputs))
@@ -523,18 +525,29 @@ dr_a3xx_emit_vertex_input(struct dr_cmd_buffer *cmd, const struct dr_shader *sha
       const uint32_t size = util_format_get_blocksize(format);
       const bool next = j + 1 < count || sysvals;
 
-      /* TODO: the bounds of the buffer */
+      const uint32_t stride = dyn->vi_binding_strides[attr->binding];
+      const bool instanced =
+         binding->input_rate == VK_VERTEX_INPUT_RATE_INSTANCE;
+      /* Zeroes when not one is in the buffer, and no vertex past the last
+       * there. TODO: the instances
+       */
+      const bool none = vb->size < (uint64_t)attr->offset + size;
+      if (!none && stride && !instanced) {
+         cmd->state.max_vertex =
+            MIN2(cmd->state.max_vertex,
+                 (vb->size - attr->offset - size) / stride);
+      }
+
       dr_cs_pkt0(cs, REG_A3XX_VFD_FETCH(j), 2);
       dr_cs_emit(cs, A3XX_VFD_FETCH_INSTR_0_FETCHSIZE(size - 1) |
-                     A3XX_VFD_FETCH_INSTR_0_BUFSTRIDE(
-                        dyn->vi_binding_strides[attr->binding]) |
+                     A3XX_VFD_FETCH_INSTR_0_BUFSTRIDE(none ? 0 : stride) |
                      COND(next, A3XX_VFD_FETCH_INSTR_0_SWITCHNEXT) |
                      A3XX_VFD_FETCH_INSTR_0_INDEXCODE(j) |
-                     COND(binding->input_rate == VK_VERTEX_INPUT_RATE_INSTANCE,
-                          A3XX_VFD_FETCH_INSTR_0_INSTANCED) |
+                     COND(instanced, A3XX_VFD_FETCH_INSTR_0_INSTANCED) |
                      A3XX_VFD_FETCH_INSTR_0_STEPRATE(
                         MAX2(1, binding->divisor)));
-      dr_cs_emit(cs, vb->iova + attr->offset);
+      dr_cs_emit(cs, none ? dr_global_iova(cs->dev, zero)
+                          : vb->iova + attr->offset);
       dr_cs_reg0(cs, REG_A3XX_VFD_DECODE_INSTR(j),
                  A3XX_VFD_DECODE_INSTR_CONSTFILL |
                  A3XX_VFD_DECODE_INSTR_WRITEMASK(vs->inputs[i].compmask) |
@@ -938,13 +951,31 @@ dr_a3xx_emit_vs_params(struct dr_cs *cs, const struct ir3_shader_variant *vs,
                        MIN2(2, vs->constlen - alloc->offset_vec4) * 4, params);
 }
 
+/* The dword of CP_DRAW_INDX that has the kind of the draw, of one instance */
+static uint32_t
+dr_a3xx_draw_initiator(const struct dr_cmd_buffer *cmd,
+                       const struct ir3_shader_variant *vs, bool indexed)
+{
+   const uint32_t bytes = cmd->state.index_bytes;
+   const enum pc_di_index_size size = !indexed ? INDEX_SIZE_IGN :
+                                      bytes == 4 ? INDEX_SIZE_32_BIT :
+                                      bytes == 2 ? INDEX_SIZE_16_BIT
+                                                 : INDEX_SIZE_8_BIT;
+   enum pc_di_primtype prim =
+      dr_primtype(cmd->vk.dynamic_graphics_state.ia.primitive_topology);
+   if (prim == DI_PT_POINTLIST && vs->writes_psize)
+      prim = DI_PT_POINTLIST_PSIZE;
+
+   return prim | (indexed ? DI_SRC_SEL_DMA : DI_SRC_SEL_AUTO_INDEX) << 6 |
+          IGNORE_VISIBILITY << 9 | (size & 1) << 11 | (size >> 1) << 13 |
+          1 << 14;
+}
+
 static void
 dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
              uint32_t instances, uint32_t first, int32_t vertex_offset,
              uint32_t first_instance, uint32_t draw_id)
 {
-   const struct vk_dynamic_graphics_state *dyn =
-      &cmd->vk.dynamic_graphics_state;
    struct dr_cs *cs = &cmd->cs;
 
    if (!count || !instances || !dr_a3xx_draw_state(cmd, indexed))
@@ -954,39 +985,142 @@ dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
       cmd->state.shaders[MESA_SHADER_VERTEX]->variant;
    const uint32_t vertex_base = indexed ? vertex_offset : first;
    const uint32_t bytes = cmd->state.index_bytes;
-   enum pc_di_primtype prim = dr_primtype(dyn->ia.primitive_topology);
-   if (prim == DI_PT_POINTLIST && vs->writes_psize)
-      prim = DI_PT_POINTLIST_PSIZE;
+   const uint32_t initiator = dr_a3xx_draw_initiator(cmd, vs, indexed);
+   /* none of the indices past the buffer */
+   const uint32_t in_buffer = indexed ? cmd->state.index_size / bytes : 0;
+   first = indexed ? MIN2(first, in_buffer) : first;
 
    /* the packet has 8 bits for the instances */
-   for (uint32_t done = 0; done < instances; done += 256) {
-      const uint32_t n = MIN2(instances - done, 256);
-      const enum pc_di_index_size size = !indexed ? INDEX_SIZE_IGN :
-                                         bytes == 4 ? INDEX_SIZE_32_BIT :
-                                         bytes == 2 ? INDEX_SIZE_16_BIT
-                                                    : INDEX_SIZE_8_BIT;
+   for (uint32_t done = 0; done < instances; done += DR_A3XX_DRAW_INSTANCES) {
+      const uint32_t n = MIN2(instances - done, DR_A3XX_DRAW_INSTANCES);
 
       dr_a3xx_emit_vs_params(cs, vs, draw_id, vertex_base,
                              first_instance + done, indexed);
 
       dr_cs_pkt0(cs, REG_A3XX_VFD_INDEX_MIN, 4);
       dr_cs_emit(cs, 0);
-      dr_cs_emit(cs, ~0u);
+      dr_cs_emit(cs, cmd->state.max_vertex);
       dr_cs_emit(cs, first_instance + done);
       dr_cs_emit(cs, vertex_base);
 
       dr_cs_pkt3(cs, CP_DRAW_INDX, indexed ? 5 : 3);
       dr_cs_emit(cs, 0);
-      dr_cs_emit(cs, prim |
-                     (indexed ? DI_SRC_SEL_DMA : DI_SRC_SEL_AUTO_INDEX) << 6 |
-                     IGNORE_VISIBILITY << 9 | (size & 1) << 11 |
-                     (size >> 1) << 13 | 1 << 14 | (n - 1) << 24);
+      dr_cs_emit(cs, initiator | (n - 1) << 24);
       dr_cs_emit(cs, count);
       if (indexed) {
          dr_cs_emit(cs, cmd->state.index_iova + first * bytes);
-         dr_cs_emit(cs, count * bytes);
+         dr_cs_emit(cs, MIN2(count, in_buffer - first) * bytes);
       }
    }
+}
+
+/* a3xx has no packet for them: a shader writes those of each draw, with the
+ * instances in parts. TODO: more than 4096 of them
+ */
+static void
+dr_a3xx_draw_indirect(struct dr_cmd_buffer *cmd, bool indexed, uint32_t src,
+                      uint32_t draw_count, uint32_t stride)
+{
+   struct dr_cs *cs = &cmd->cs;
+   const uint32_t chunks = DR_A3XX_DRAW_IB_CHUNKS;
+   uint64_t iova;
+
+   if (!draw_count || !cmd->state.shaders[MESA_SHADER_VERTEX] ||
+       !cmd->state.render.active)
+      return;
+
+   const struct ir3_shader_variant *vs =
+      cmd->state.shaders[MESA_SHADER_VERTEX]->variant;
+   struct dr_a3xx_draw_ib *ib =
+      dr_cmd_alloc(cmd, draw_count * chunks * sizeof(*ib), 32, &iova);
+   if (!ib)
+      return;
+
+   const uint32_t initiator = dr_a3xx_draw_initiator(cmd, vs, indexed);
+   for (uint32_t i = 0; i < draw_count; i++) {
+      const struct dr_a3xx_patch_draw args = {
+         .src = src + i * stride,
+         .ib = iova + i * chunks * sizeof(*ib),
+         .initiator = initiator,
+         .index_iova = cmd->state.index_iova,
+         .index_size = cmd->state.index_size,
+         .index_bytes = cmd->state.index_bytes,
+      };
+      dr_a3xx_meta_patch_draw(cmd, indexed, &args);
+   }
+
+   /* out of UCHE before the CP reads them, and the state of the render pass
+    * after that of the dispatches
+    */
+   dr_a3xx_emit_draw_init(cs);
+   dr_a3xx_emit_render_targets(cmd);
+   dr_a3xx_draw_state(cmd, indexed);
+
+   const struct ir3_const_allocation *alloc =
+      &ir3_const_state(vs)->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS];
+   const uint32_t params_vec4 =
+      !alloc->size_vec4 || alloc->offset_vec4 >= vs->constlen
+         ? 0 : MIN2(2, vs->constlen - alloc->offset_vec4);
+
+   for (uint32_t i = 0; i < draw_count * chunks; i++) {
+      ib[i] = (struct dr_a3xx_draw_ib) {
+         .hdr = pm4_pkt3_hdr(CP_NOP, sizeof(*ib) / 4 - 1),
+         .index_max = cmd->state.max_vertex,
+         .params_hdr = { pm4_pkt3_hdr(CP_NOP, 10) },
+         .draw_hdr = pm4_pkt3_hdr(CP_DRAW_INDX, indexed ? 5 : 3),
+         .index_iova = CP_TYPE2_PKT,
+         .index_bytes = CP_TYPE2_PKT,
+      };
+      if (params_vec4) {
+         ib[i].params_hdr[0] =
+            pm4_pkt3_hdr(CP_LOAD_STATE, 2 + params_vec4 * 4);
+         ib[i].params_hdr[1] =
+            CP_LOAD_STATE_0_DST_OFF(alloc->offset_vec4 * 2) |
+            CP_LOAD_STATE_0_STATE_SRC(SS_DIRECT) |
+            CP_LOAD_STATE_0_STATE_BLOCK(SB_VERT_SHADER) |
+            CP_LOAD_STATE_0_NUM_UNIT(params_vec4 * 2);
+         ib[i].params_hdr[2] = CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS);
+         ib[i].params[IR3_DP_VS(draw_id)] = i / chunks;
+         if (params_vec4 == 2)
+            ib[i].params[IR3_DP_VS(is_indexed_draw)] = indexed ? ~0u : 0;
+         else
+            for (uint32_t j = 4; j < 8; j++)
+               ib[i].params[j] = CP_TYPE2_PKT;
+      }
+   }
+
+   /* not fetched before it is written */
+   dr_cs_pkt3(cs, CP_WAIT_FOR_ME, 1);
+   dr_cs_emit(cs, 0);
+   for (uint32_t i = 0; i < draw_count; i++) {
+      dr_cs_pkt3(cs, CP_INDIRECT_BUFFER_PFD, 2);
+      dr_cs_emit(cs, iova + i * chunks * sizeof(*ib));
+      dr_cs_emit(cs, chunks * sizeof(*ib) / 4);
+      dr_cs_reserve(cs, 1);
+      dr_cs_emit(cs, CP_TYPE2_PKT);
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_a3xx_CmdDrawIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer,
+                        VkDeviceSize offset, uint32_t drawCount,
+                        uint32_t stride)
+{
+   VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(dr_buffer, buffer, _buffer);
+
+   dr_a3xx_draw_indirect(cmd, false, buffer->iova + offset, drawCount, stride);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_a3xx_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer,
+                               VkDeviceSize offset, uint32_t drawCount,
+                               uint32_t stride)
+{
+   VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(dr_buffer, buffer, _buffer);
+
+   dr_a3xx_draw_indirect(cmd, true, buffer->iova + offset, drawCount, stride);
 }
 
 VKAPI_ATTR void VKAPI_CALL

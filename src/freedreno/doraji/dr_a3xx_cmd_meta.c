@@ -32,6 +32,8 @@ enum dr_a3xx_meta_key {
    DR_A3XX_META_COPY_DST_TILED = 1 << 3,
    DR_A3XX_META_COPY_SRC_TILED = 1 << 4,
    DR_A3XX_META_FILL = DR_A3XX_META_COPY + (1 << 5),
+   DR_A3XX_META_PATCH_DRAW = DR_A3XX_META_FILL + 8,
+   DR_A3XX_META_PATCH_DRAW_INDEXED,
 };
 
 /* Units of memory, stride bytes from one to the next, in rows and slices:
@@ -178,6 +180,83 @@ build_patch_dispatch(void)
    return b->shader;
 }
 
+/* An invocation for each struct dr_a3xx_draw_ib, that writes what a
+ * VkDrawIndirectCommand or a VkDrawIndexedIndirectCommand has of it
+ */
+static nir_shader *
+build_patch_draw(bool indexed)
+{
+   nir_builder builder = nir_builder_init_simple_shader(
+      MESA_SHADER_COMPUTE, NULL, "dr-a3xx-patch-draw");
+   nir_builder *b = &builder;
+
+   b->shader->info.workgroup_size[0] = DR_A3XX_DRAW_IB_CHUNKS;
+   b->shader->info.workgroup_size[1] = 1;
+   b->shader->info.workgroup_size[2] = 1;
+
+#define PUSH(field)                                                         \
+   nir_load_push_constant(                                                  \
+      b, 1, 32, nir_imm_int(b, offsetof(struct dr_a3xx_patch_draw, field)), \
+      .range = sizeof(struct dr_a3xx_patch_draw))
+#define STORE(field, value)                                                 \
+   nir_store_global(                                                        \
+      b, value,                                                             \
+      nir_iadd_imm(b, ib, offsetof(struct dr_a3xx_draw_ib, field)),         \
+      .align_mul = 4)
+
+   nir_def *src = PUSH(src);
+   nir_def *cmd = nir_load_global(b, 4, 32, src, .align_mul = 4);
+   nir_def *count = nir_channel(b, cmd, 0);
+   nir_def *instances = nir_channel(b, cmd, 1);
+   nir_def *first = nir_channel(b, cmd, 2);
+   nir_def *vertex_base = nir_channel(b, cmd, indexed ? 3 : 2);
+   nir_def *first_instance =
+      indexed ? nir_load_global(b, 1, 32, nir_iadd_imm(b, src, 16),
+                                .align_mul = 4)
+              : nir_channel(b, cmd, 3);
+
+   nir_def *chunk = nir_channel(b, nir_load_global_invocation_id(b, 32), 0);
+   nir_def *ib = nir_iadd(b, PUSH(ib),
+                          nir_imul_imm(b, chunk,
+                                       sizeof(struct dr_a3xx_draw_ib)));
+   nir_def *done = nir_imul_imm(b, chunk, DR_A3XX_DRAW_INSTANCES);
+   nir_def *none = nir_ior(b, nir_ieq_imm(b, count, 0),
+                           nir_uge(b, done, instances));
+   nir_def *n = nir_umin(b, nir_isub(b, instances, done),
+                         nir_imm_int(b, DR_A3XX_DRAW_INSTANCES));
+
+   STORE(hdr, nir_bcsel(
+                 b, none,
+                 nir_imm_int(b, pm4_pkt3_hdr(
+                                   CP_NOP,
+                                   sizeof(struct dr_a3xx_draw_ib) / 4 - 1)),
+                 nir_imm_int(b, pm4_pkt0_hdr(REG_A3XX_VFD_INDEX_MIN, 4))));
+   first_instance = nir_iadd(b, first_instance, done);
+   STORE(first_instance, first_instance);
+   STORE(vertex_base, vertex_base);
+   STORE(params[IR3_DP_VS(vtxid_base)], vertex_base);
+   STORE(params[IR3_DP_VS(instid_base)], first_instance);
+   STORE(initiator, nir_ior(b, PUSH(initiator),
+                            nir_ishl_imm(b, nir_iadd_imm(b, n, -1), 24)));
+   STORE(count, count);
+
+   if (indexed) {
+      nir_def *bytes = PUSH(index_bytes), *size = PUSH(index_size);
+      nir_def *last = nir_udiv(b, size, bytes);
+
+      /* none of the indices past the buffer */
+      first = nir_umin(b, first, last);
+      STORE(index_iova,
+            nir_iadd(b, PUSH(index_iova), nir_imul(b, first, bytes)));
+      STORE(index_bytes,
+            nir_imul(b, nir_umin(b, count, nir_isub(b, last, first)), bytes));
+   }
+#undef STORE
+#undef PUSH
+
+   return b->shader;
+}
+
 static nir_def *
 load_push(nir_builder *b, uint32_t offset, uint32_t comps)
 {
@@ -264,6 +343,9 @@ build_meta(uint32_t key)
 {
    if (key == DR_A3XX_META_PATCH_DISPATCH)
       return build_patch_dispatch();
+   if (key == DR_A3XX_META_PATCH_DRAW ||
+       key == DR_A3XX_META_PATCH_DRAW_INDEXED)
+      return build_patch_draw(key == DR_A3XX_META_PATCH_DRAW_INDEXED);
    if (key >= DR_A3XX_META_FILL)
       return build_rect("dr-a3xx-fill", false, key - DR_A3XX_META_FILL);
    return build_rect("dr-a3xx-copy", true, key - DR_A3XX_META_COPY);
@@ -353,6 +435,23 @@ dr_a3xx_meta_patch_dispatch(struct dr_cmd_buffer *cmd, uint32_t src,
 
    /* out of UCHE before the CP reads it */
    dr_a3xx_emit_flush_all(&cmd->cs);
+}
+
+/* The draws of args->ib: the state of the dispatch is left to the caller to
+ * replace
+ */
+void
+dr_a3xx_meta_patch_draw(struct dr_cmd_buffer *cmd, bool indexed,
+                        const struct dr_a3xx_patch_draw *args)
+{
+   struct dr_a3xx_meta_save save;
+
+   dr_a3xx_meta_begin(cmd, &save);
+   dr_a3xx_meta_dispatch(cmd,
+                         indexed ? DR_A3XX_META_PATCH_DRAW_INDEXED
+                                 : DR_A3XX_META_PATCH_DRAW,
+                         args, sizeof(*args), 1, 1, 1);
+   dr_a3xx_meta_end(cmd, &save);
 }
 
 static void

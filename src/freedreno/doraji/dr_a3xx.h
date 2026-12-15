@@ -79,6 +79,38 @@ struct dr_a3xx_dispatch_ib {
    uint32_t run;
 };
 
+/* What of an indirect draw comes from the buffer: the draws of 256 instances
+ * at most each, what the packet takes
+ */
+#define DR_A3XX_DRAW_INSTANCES 256
+#define DR_A3XX_DRAW_IB_CHUNKS 16
+
+struct dr_a3xx_draw_ib {
+   uint32_t hdr; /* from VFD_INDEX_MIN on, or CP_NOP over it all */
+   uint32_t index_min;
+   uint32_t index_max;
+   uint32_t first_instance;
+   uint32_t vertex_base;
+   uint32_t params_hdr[3]; /* CP_LOAD_STATE, or CP_NOP */
+   uint32_t params[8];
+   uint32_t draw_hdr; /* CP_DRAW_INDX */
+   uint32_t viz;
+   uint32_t initiator;
+   uint32_t count;
+   uint32_t index_iova;
+   uint32_t index_bytes;
+};
+
+/* what the shader that writes them is given */
+struct dr_a3xx_patch_draw {
+   uint32_t src;
+   uint32_t ib;
+   uint32_t initiator;
+   uint32_t index_iova;
+   uint32_t index_size;
+   uint32_t index_bytes;
+};
+
 /* dr_a3xx_cmd_buffer.c */
 void dr_a3xx_emit_flush_all(struct dr_cs *cs);
 void dr_a3xx_mem_write(struct dr_cs *cs, uint64_t iova, const uint32_t *data,
@@ -116,6 +148,9 @@ void dr_a3xx_image_plane_layout(struct dr_image *image, uint32_t plane,
 /* dr_a3xx_cmd_meta.c */
 void dr_a3xx_meta_patch_dispatch(struct dr_cmd_buffer *cmd, uint32_t src,
                                  uint32_t ib, const uint16_t local[3]);
+
+void dr_a3xx_meta_patch_draw(struct dr_cmd_buffer *cmd, bool indexed,
+                             const struct dr_a3xx_patch_draw *args);
 
 /* dr_a3xx_nir.c */
 bool dr_a3xx_nir_lower_global(struct nir_shader *nir);

@@ -136,6 +136,8 @@ struct dr_cmd_state {
    uint64_t index_iova;
    uint64_t index_size; /* bytes */
    uint32_t index_bytes; /* of one index */
+   /* a3xx: the last vertex the bound buffers have all of */
+   uint32_t max_vertex;
    /* what the state of the draws was last written for */
    bool indexed;
 
