@@ -48,6 +48,16 @@ void dr_a3xx_emit_flush_all(struct dr_cs *cs);
 void dr_a3xx_mem_write(struct dr_cs *cs, uint64_t iova, const uint32_t *data,
                        uint64_t dwords, bool fill);
 
+/* dr_a3xx_formats.c */
+enum a3xx_vtx_fmt dr_a3xx_pipe2vtx(enum pipe_format format);
+enum a3xx_tex_fmt dr_a3xx_pipe2tex(enum pipe_format format);
+enum a3xx_color_fmt dr_a3xx_pipe2color(enum pipe_format format);
+enum a3xx_color_swap dr_a3xx_pipe2swap(enum pipe_format format);
+enum a3xx_color_fmt dr_a3xx_fs_output_format(enum pipe_format format);
+uint32_t dr_a3xx_tex_swiz(enum pipe_format format, unsigned swizzle_r,
+                          unsigned swizzle_g, unsigned swizzle_b,
+                          unsigned swizzle_a);
+
 /* dr_a3xx_cmd_meta.c */
 void dr_a3xx_meta_patch_dispatch(struct dr_cmd_buffer *cmd, uint32_t src,
                                  uint32_t ib, const uint16_t local[3]);

@@ -1,0 +1,920 @@
+/*
+ * Copyright © 2026 hiru
+ * SPDX-License-Identifier: MIT
+ */
+
+/* The draws of a3xx, to system memory: the state as gallium has it
+ * (fd3_emit.c, fd3_program.c, fd3_gmem.c)
+ *
+ * TODO: depth and stencil, textures, GMEM, queries, secondaries, multiview
+ */
+
+#include "dr_a3xx.h"
+
+#include "util/format/u_format.h"
+#include "vk_format.h"
+
+#include "dr_bo.h"
+#include "dr_buffer.h"
+#include "dr_device.h"
+#include "dr_image.h"
+
+#define DR_A3XX_MAX_RTS 4
+#define DR_A3XX_MAX_VBS 16
+
+/* where the textures of the stages begin in the tables of the TP */
+#define DR_A3XX_FS_TEX_OFF 16
+#define DR_A3XX_BASETABLE_SZ 14
+
+/*
+ * The render pass
+ */
+
+/* What the draws need that they do not write themselves */
+static void
+dr_a3xx_emit_draw_init(struct dr_cs *cs)
+{
+   dr_a3xx_wfi(cs);
+   dr_cs_pkt3(cs, CP_INVALIDATE_STATE, 1);
+   dr_cs_emit(cs, 0x7fff);
+
+   dr_cs_reg0(cs, REG_A3XX_PC_VERTEX_REUSE_BLOCK_CNTL, 0xb);
+   dr_cs_reg0(cs, REG_A3XX_GRAS_SC_CONTROL,
+              A3XX_GRAS_SC_CONTROL_RENDER_MODE(RB_RENDERING_PASS) |
+              A3XX_GRAS_SC_CONTROL_MSAA_SAMPLES(MSAA_ONE) |
+              A3XX_GRAS_SC_CONTROL_RASTER_MODE(0));
+   dr_cs_reg0(cs, REG_A3XX_RB_ALPHA_REF, 0);
+   dr_cs_reg0(cs, REG_A3XX_GRAS_CL_GB_CLIP_ADJ, 0);
+   dr_cs_reg0(cs, REG_A3XX_GRAS_TSE_DEBUG_ECO, 1);
+   dr_cs_reg0(cs, REG_A3XX_TPL1_TP_VS_TEX_OFFSET, 0);
+   dr_cs_reg0(cs, REG_A3XX_TPL1_TP_FS_TEX_OFFSET,
+              A3XX_TPL1_TP_FS_TEX_OFFSET_SAMPLEROFFSET(DR_A3XX_FS_TEX_OFF) |
+              A3XX_TPL1_TP_FS_TEX_OFFSET_MEMOBJOFFSET(DR_A3XX_FS_TEX_OFF) |
+              A3XX_TPL1_TP_FS_TEX_OFFSET_BASETABLEPTR(DR_A3XX_BASETABLE_SZ *
+                                                      DR_A3XX_FS_TEX_OFF));
+   dr_cs_pkt0(cs, REG_A3XX_VPC_VARY_CYLWRAP_ENABLE_0, 2);
+   dr_cs_emit(cs, 0);
+   dr_cs_emit(cs, 0);
+   dr_cs_reg0(cs, REG_A3XX_UNKNOWN_0E43, 1);
+   dr_cs_reg0(cs, REG_A3XX_UNKNOWN_0F03, 1);
+   dr_cs_reg0(cs, REG_A3XX_UNKNOWN_0EE0, 3);
+   dr_cs_reg0(cs, REG_A3XX_UNKNOWN_0C3D, 1);
+   dr_cs_reg0(cs, REG_A3XX_HLSQ_PERFCOUNTER0_SELECT, 0);
+   dr_cs_pkt0(cs, REG_A3XX_HLSQ_CONST_VSPRESV_RANGE_REG, 2);
+   dr_cs_emit(cs, 0);
+   dr_cs_emit(cs, 0);
+
+   dr_a3xx_emit_flush_all(cs);
+
+   for (uint32_t i = 0; i < 6; i++) {
+      dr_cs_pkt0(cs, REG_A3XX_GRAS_CL_USER_PLANE(i), 4);
+      for (uint32_t j = 0; j < 4; j++)
+         dr_cs_emit(cs, 0);
+   }
+   dr_cs_reg0(cs, REG_A3XX_PC_VSTREAM_CONTROL, 0);
+   dr_a3xx_wfi(cs);
+}
+
+static void
+dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
+{
+   const struct dr_render_state *r = &cmd->state.render;
+   const uint32_t width = r->area.offset.x + r->area.extent.width;
+   const uint32_t height = r->area.offset.y + r->area.extent.height;
+   struct dr_cs *cs = &cmd->cs;
+
+   dr_cs_reg0(cs, REG_A3XX_RB_FRAME_BUFFER_DIMENSION,
+              A3XX_RB_FRAME_BUFFER_DIMENSION_WIDTH(width) |
+              A3XX_RB_FRAME_BUFFER_DIMENSION_HEIGHT(height));
+
+   for (uint32_t i = 0; i < DR_A3XX_MAX_RTS; i++) {
+      const struct dr_image_view *view =
+         i < r->color_count ? r->color[i] : NULL;
+      uint32_t info = A3XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB_R5G6B5_UNORM);
+      uint32_t base = 0, output = 0;
+
+      if (view) {
+         const struct dr_image *image =
+            container_of(view->vk.image, struct dr_image, vk);
+         const struct fdl_layout *layout = &image->layout[0];
+         const uint32_t level = view->vk.base_mip_level;
+         const enum pipe_format format = view->format;
+
+         info = A3XX_RB_MRT_BUF_INFO_COLOR_FORMAT(dr_a3xx_pipe2color(format)) |
+                A3XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(layout->tile_mode) |
+                A3XX_RB_MRT_BUF_INFO_COLOR_BUF_PITCH(fdl_pitch(layout, level)) |
+                A3XX_RB_MRT_BUF_INFO_COLOR_SWAP(
+                   layout->tile_mode ? WZYX : dr_a3xx_pipe2swap(format)) |
+                COND(util_format_is_srgb(format),
+                     A3XX_RB_MRT_BUF_INFO_COLOR_SRGB);
+         base = dr_image_iova(image, level,
+                              view->vk.base_array_layer + r->view);
+         output = A3XX_SP_FS_IMAGE_OUTPUT_REG_MRTFORMAT(
+            dr_a3xx_fs_output_format(format));
+      }
+
+      dr_cs_pkt0(cs, REG_A3XX_RB_MRT_BUF_INFO(i), 2);
+      dr_cs_emit(cs, info);
+      dr_cs_emit(cs, A3XX_RB_MRT_BUF_BASE_COLOR_BUF_BASE(base));
+      dr_cs_reg0(cs, REG_A3XX_SP_FS_IMAGE_OUTPUT_REG(i), output);
+   }
+
+   dr_cs_reg0(cs, REG_A3XX_RB_WINDOW_OFFSET, 0);
+   dr_cs_pkt0(cs, REG_A3XX_GRAS_SC_SCREEN_SCISSOR_TL, 2);
+   dr_cs_emit(cs, 0);
+   dr_cs_emit(cs, A3XX_GRAS_SC_SCREEN_SCISSOR_BR_X(width - 1) |
+                  A3XX_GRAS_SC_SCREEN_SCISSOR_BR_Y(height - 1));
+   dr_cs_reg0(cs, REG_A3XX_RB_MODE_CONTROL,
+              A3XX_RB_MODE_CONTROL_RENDER_MODE(RB_RENDERING_PASS) |
+              A3XX_RB_MODE_CONTROL_GMEM_BYPASS |
+              A3XX_RB_MODE_CONTROL_MARB_CACHE_SPLIT_MODE |
+              A3XX_RB_MODE_CONTROL_MRT(MAX2(1, r->color_count) - 1));
+
+   /* TODO: depth and stencil */
+   dr_cs_pkt0(cs, REG_A3XX_RB_DEPTH_INFO, 2);
+   dr_cs_emit(cs, 0);
+   dr_cs_emit(cs, 0);
+   dr_cs_reg0(cs, REG_A3XX_RB_STENCIL_CONTROL, 0);
+   dr_cs_pkt0(cs, REG_A3XX_RB_STENCILREFMASK, 2);
+   dr_cs_emit(cs, 0);
+   dr_cs_emit(cs, 0);
+
+   cmd->state.dirty = DR_DIRTY_ALL;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_a3xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
+                          const VkRenderingInfo *info)
+{
+   VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
+   struct dr_render_state *r = &cmd->state.render;
+
+   memset(r, 0, sizeof(*r));
+   r->active = true;
+   r->area = info->renderArea;
+   r->layer_count = info->layerCount;
+   r->samples = VK_SAMPLE_COUNT_1_BIT;
+   r->no_attachments = true;
+
+   r->color_count = MIN2(info->colorAttachmentCount, DR_A3XX_MAX_RTS);
+   for (uint32_t i = 0; i < r->color_count; i++) {
+      VK_FROM_HANDLE(dr_image_view, view, info->pColorAttachments[i].imageView);
+
+      if (!view)
+         continue;
+      r->color[i] = view;
+      r->color_format[i] = view->vk.format;
+      r->samples = view->vk.image->samples;
+      r->no_attachments = false;
+   }
+
+   dr_a3xx_emit_draw_init(&cmd->cs);
+   dr_a3xx_emit_render_targets(cmd);
+
+   if (!(info->flags & VK_RENDERING_RESUMING_BIT))
+      dr_meta_clear_rendering(cmd, info);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_a3xx_CmdEndRendering2EXT(VkCommandBuffer commandBuffer,
+                            const VkRenderingEndInfoEXT *info)
+{
+   VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
+
+   dr_a3xx_emit_flush_all(&cmd->cs);
+   cmd->state.render.active = false;
+}
+
+/*
+ * The program
+ */
+
+struct dr_a3xx_stage {
+   const struct dr_shader *shader;
+   const struct ir3_shader_variant *v;
+   enum a3xx_instrbuffermode mode;
+   /* the instructions loaded ahead */
+   uint32_t instrlen;
+};
+
+static void
+dr_a3xx_setup_stages(const struct dr_cmd_buffer *cmd, struct dr_a3xx_stage *vs,
+                     struct dr_a3xx_stage *fs)
+{
+   vs->shader = cmd->state.shaders[MESA_SHADER_VERTEX];
+   fs->shader = cmd->state.shaders[MESA_SHADER_FRAGMENT];
+   if (!fs->shader)
+      fs->shader = cmd->cs.dev->empty_fs;
+
+   vs->v = vs->shader->variant;
+   fs->v = fs->shader->variant;
+   vs->mode = fs->mode = BUFFER;
+   vs->instrlen = vs->v->instrlen;
+   fs->instrlen = fs->v->instrlen;
+
+   if (vs->instrlen + fs->instrlen <= 128)
+      return;
+
+   if (fs->instrlen < 112) {
+      vs->mode = CACHE;
+      vs->instrlen = 256 - fs->instrlen;
+   } else if (vs->instrlen < 112) {
+      fs->mode = CACHE;
+      fs->instrlen = 256 - vs->instrlen;
+   } else {
+      vs->mode = fs->mode = CACHE;
+      vs->instrlen = fs->instrlen = 192;
+   }
+}
+
+static void
+dr_a3xx_emit_pvtmem(struct dr_cs *cs, const struct dr_shader *shader,
+                    uint32_t reg)
+{
+   dr_cs_pkt0(cs, reg, 3);
+   dr_cs_emit(cs, A3XX_SP_FS_PVT_MEM_PARAM_MEMSIZEPERITEM(
+                     shader->pvtmem.per_fiber_size) |
+                  A3XX_SP_FS_PVT_MEM_PARAM_HWSTACKOFFSET(
+                     shader->pvtmem.per_sp_size));
+   dr_cs_emit(cs, shader->pvtmem.bo ? shader->pvtmem.bo->iova : 0);
+   dr_cs_emit(cs, A3XX_SP_FS_PVT_MEM_SIZE_TOTALPVTMEMSIZE(
+                     shader->pvtmem.per_sp_size));
+}
+
+static void
+dr_a3xx_emit_instrs(struct dr_cs *cs, const struct dr_a3xx_stage *s)
+{
+   if (s->mode == BUFFER) {
+      dr_cs_pkt3(cs, CP_LOAD_STATE, 2);
+      dr_cs_emit(cs, CP_LOAD_STATE_0_DST_OFF(0) |
+                     CP_LOAD_STATE_0_STATE_SRC(SS_INDIRECT) |
+                     CP_LOAD_STATE_0_STATE_BLOCK(
+                        s->v->type == MESA_SHADER_VERTEX ? SB_VERT_SHADER
+                                                         : SB_FRAG_SHADER) |
+                     CP_LOAD_STATE_0_NUM_UNIT(s->v->instrlen));
+      dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_SHADER) |
+                     CP_LOAD_STATE_1_EXT_SRC_ADDR(s->shader->iova));
+   }
+   dr_cs_reg0(cs, REG_A3XX_VFD_PERFCOUNTER0_SELECT, 0);
+}
+
+static void
+dr_a3xx_emit_program(struct dr_cmd_buffer *cmd, const struct dr_a3xx_stage *s_vs,
+                     const struct dr_a3xx_stage *s_fs)
+{
+   const struct ir3_shader_variant *vs = s_vs->v, *fs = s_fs->v;
+   const struct dr_render_state *r = &cmd->state.render;
+   const uint32_t constmode = vs->constlen + fs->constlen > 256;
+   const uint32_t nr = r->color_count;
+   struct dr_cs *cs = &cmd->cs;
+
+   uint32_t pos_regid = ir3_find_output_regid(vs, VARYING_SLOT_POS);
+   if (!VALIDREG(pos_regid))
+      pos_regid = regid(0, 0);
+   const uint32_t psize_regid = ir3_find_output_regid(vs, VARYING_SLOT_PSIZ);
+   const uint32_t posz_regid = ir3_find_output_regid(fs, FRAG_RESULT_DEPTH);
+   const uint32_t coord_regid =
+      ir3_find_sysval_regid(fs, SYSTEM_VALUE_FRAG_COORD);
+   const uint32_t zwcoord_regid = VALIDREG(coord_regid) ? coord_regid + 2
+                                                        : regid(63, 0);
+
+   dr_cs_pkt0(cs, REG_A3XX_HLSQ_CONTROL_0_REG, 6);
+   dr_cs_emit(cs, A3XX_HLSQ_CONTROL_0_REG_FSTHREADSIZE(FOUR_QUADS) |
+                  A3XX_HLSQ_CONTROL_0_REG_FSSUPERTHREADENABLE |
+                  A3XX_HLSQ_CONTROL_0_REG_CONSTMODE(constmode) |
+                  A3XX_HLSQ_CONTROL_0_REG_SPSHADERRESTART |
+                  A3XX_HLSQ_CONTROL_0_REG_SPCONSTFULLUPDATE);
+   dr_cs_emit(cs, A3XX_HLSQ_CONTROL_1_REG_VSTHREADSIZE(TWO_QUADS) |
+                  A3XX_HLSQ_CONTROL_1_REG_VSSUPERTHREADENABLE |
+                  A3XX_HLSQ_CONTROL_1_REG_FRAGCOORDXYREGID(coord_regid) |
+                  A3XX_HLSQ_CONTROL_1_REG_FRAGCOORDZWREGID(zwcoord_regid));
+   dr_cs_emit(cs, A3XX_HLSQ_CONTROL_2_REG_PRIMALLOCTHRESHOLD(31) |
+                  A3XX_HLSQ_CONTROL_2_REG_FACENESSREGID(
+                     ir3_find_sysval_regid(fs, SYSTEM_VALUE_FRONT_FACE)));
+   dr_cs_emit(cs, A3XX_HLSQ_CONTROL_3_REG_IJPERSPCENTERREGID(
+                     ir3_find_sysval_regid(
+                        fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_PIXEL)) |
+                  A3XX_HLSQ_CONTROL_3_REG_IJNONPERSPCENTERREGID(
+                     ir3_find_sysval_regid(
+                        fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_PIXEL)) |
+                  A3XX_HLSQ_CONTROL_3_REG_IJPERSPCENTROIDREGID(
+                     ir3_find_sysval_regid(
+                        fs, SYSTEM_VALUE_BARYCENTRIC_PERSP_CENTROID)) |
+                  A3XX_HLSQ_CONTROL_3_REG_IJNONPERSPCENTROIDREGID(
+                     ir3_find_sysval_regid(
+                        fs, SYSTEM_VALUE_BARYCENTRIC_LINEAR_CENTROID)));
+   dr_cs_emit(cs, A3XX_HLSQ_VS_CONTROL_REG_CONSTLENGTH(vs->constlen) |
+                  A3XX_HLSQ_VS_CONTROL_REG_CONSTSTARTOFFSET(0) |
+                  A3XX_HLSQ_VS_CONTROL_REG_INSTRLENGTH(s_vs->instrlen));
+   dr_cs_emit(cs, A3XX_HLSQ_FS_CONTROL_REG_CONSTLENGTH(fs->constlen) |
+                  A3XX_HLSQ_FS_CONTROL_REG_CONSTSTARTOFFSET(128) |
+                  A3XX_HLSQ_FS_CONTROL_REG_INSTRLENGTH(s_fs->instrlen));
+
+   dr_cs_reg0(cs, REG_A3XX_SP_SP_CTRL_REG,
+              A3XX_SP_SP_CTRL_REG_CONSTMODE(constmode) |
+              A3XX_SP_SP_CTRL_REG_SLEEPMODE(1) | A3XX_SP_SP_CTRL_REG_L0MODE(0));
+
+   dr_cs_reg0(cs, REG_A3XX_SP_VS_LENGTH_REG,
+              A3XX_SP_VS_LENGTH_REG_SHADERLENGTH(vs->instrlen));
+   dr_cs_pkt0(cs, REG_A3XX_SP_VS_CTRL_REG0, 3);
+   dr_cs_emit(cs, A3XX_SP_VS_CTRL_REG0_THREADMODE(MULTI) |
+                  A3XX_SP_VS_CTRL_REG0_INSTRBUFFERMODE(s_vs->mode) |
+                  COND(s_vs->mode == CACHE, A3XX_SP_VS_CTRL_REG0_CACHEINVALID) |
+                  A3XX_SP_VS_CTRL_REG0_HALFREGFOOTPRINT(
+                     vs->info.max_half_reg + 1) |
+                  A3XX_SP_VS_CTRL_REG0_FULLREGFOOTPRINT(vs->info.max_reg + 1) |
+                  A3XX_SP_VS_CTRL_REG0_THREADSIZE(TWO_QUADS) |
+                  A3XX_SP_VS_CTRL_REG0_SUPERTHREADMODE |
+                  A3XX_SP_VS_CTRL_REG0_LENGTH(s_vs->instrlen));
+   dr_cs_emit(cs, A3XX_SP_VS_CTRL_REG1_CONSTLENGTH(vs->constlen) |
+                  A3XX_SP_VS_CTRL_REG1_INITIALOUTSTANDING(vs->total_in) |
+                  A3XX_SP_VS_CTRL_REG1_CONSTMAXID(MAX2(vs->constlen, 1) - 1));
+   dr_cs_emit(cs, A3XX_SP_VS_PARAM_REG_POSREGID(pos_regid) |
+                  A3XX_SP_VS_PARAM_REG_PSIZEREGID(psize_regid) |
+                  A3XX_SP_VS_PARAM_REG_TOTALVSOUTVAR(fs->varying_in));
+
+   struct ir3_shader_linkage l = { 0 };
+   ir3_link_shaders(&l, vs, fs, false);
+
+   for (uint32_t i = 0, j = 0; i < 16 && j < l.cnt; i++, j += 2) {
+      dr_cs_reg0(cs, REG_A3XX_SP_VS_OUT_REG(i),
+                 A3XX_SP_VS_OUT_REG_A_REGID(l.var[j].regid) |
+                 A3XX_SP_VS_OUT_REG_A_COMPMASK(l.var[j].compmask) |
+                 A3XX_SP_VS_OUT_REG_B_REGID(l.var[j + 1].regid) |
+                 A3XX_SP_VS_OUT_REG_B_COMPMASK(l.var[j + 1].compmask));
+   }
+   for (uint32_t i = 0, j = 0; i < 8 && j < l.cnt; i++, j += 4) {
+      dr_cs_reg0(cs, REG_A3XX_SP_VS_VPC_DST_REG(i),
+                 A3XX_SP_VS_VPC_DST_REG_OUTLOC0(l.var[j].loc + 8) |
+                 A3XX_SP_VS_VPC_DST_REG_OUTLOC1(l.var[j + 1].loc + 8) |
+                 A3XX_SP_VS_VPC_DST_REG_OUTLOC2(l.var[j + 2].loc + 8) |
+                 A3XX_SP_VS_VPC_DST_REG_OUTLOC3(l.var[j + 3].loc + 8));
+   }
+
+   dr_cs_pkt0(cs, REG_A3XX_SP_VS_OBJ_OFFSET_REG, 2);
+   dr_cs_emit(cs, A3XX_SP_VS_OBJ_OFFSET_REG_CONSTOBJECTOFFSET(0) |
+                  A3XX_SP_VS_OBJ_OFFSET_REG_SHADEROBJOFFSET(0));
+   dr_cs_emit(cs, s_vs->shader->iova);
+   dr_a3xx_emit_pvtmem(cs, s_vs->shader, REG_A3XX_SP_VS_PVT_MEM_PARAM);
+
+   dr_cs_reg0(cs, REG_A3XX_SP_FS_LENGTH_REG,
+              A3XX_SP_FS_LENGTH_REG_SHADERLENGTH(fs->instrlen));
+   dr_cs_pkt0(cs, REG_A3XX_SP_FS_CTRL_REG0, 2);
+   dr_cs_emit(cs, A3XX_SP_FS_CTRL_REG0_THREADMODE(MULTI) |
+                  A3XX_SP_FS_CTRL_REG0_INSTRBUFFERMODE(s_fs->mode) |
+                  COND(s_fs->mode == CACHE, A3XX_SP_FS_CTRL_REG0_CACHEINVALID) |
+                  A3XX_SP_FS_CTRL_REG0_HALFREGFOOTPRINT(
+                     fs->info.max_half_reg + 1) |
+                  A3XX_SP_FS_CTRL_REG0_FULLREGFOOTPRINT(fs->info.max_reg + 1) |
+                  A3XX_SP_FS_CTRL_REG0_INOUTREGOVERLAP |
+                  A3XX_SP_FS_CTRL_REG0_THREADSIZE(FOUR_QUADS) |
+                  A3XX_SP_FS_CTRL_REG0_SUPERTHREADMODE |
+                  COND(fs->need_pixlod, A3XX_SP_FS_CTRL_REG0_PIXLODENABLE) |
+                  A3XX_SP_FS_CTRL_REG0_LENGTH(s_fs->instrlen));
+   dr_cs_emit(cs, A3XX_SP_FS_CTRL_REG1_CONSTLENGTH(fs->constlen) |
+                  A3XX_SP_FS_CTRL_REG1_INITIALOUTSTANDING(fs->sysval_in) |
+                  A3XX_SP_FS_CTRL_REG1_CONSTMAXID(MAX2(fs->constlen, 1) - 1) |
+                  A3XX_SP_FS_CTRL_REG1_HALFPRECVAROFFSET(63));
+   dr_cs_pkt0(cs, REG_A3XX_SP_FS_OBJ_OFFSET_REG, 2);
+   dr_cs_emit(cs, A3XX_SP_FS_OBJ_OFFSET_REG_CONSTOBJECTOFFSET(
+                     MAX2(128, vs->constlen)) |
+                  A3XX_SP_FS_OBJ_OFFSET_REG_SHADEROBJOFFSET(
+                     (s_fs->mode == BUFFER ? 128 : 256) - s_fs->instrlen));
+   dr_cs_emit(cs, s_fs->shader->iova);
+   dr_a3xx_emit_pvtmem(cs, s_fs->shader, REG_A3XX_SP_FS_PVT_MEM_PARAM);
+
+   dr_cs_reg0(cs, REG_A3XX_SP_FS_OUTPUT_REG,
+              COND(fs->writes_pos, A3XX_SP_FS_OUTPUT_REG_DEPTH_ENABLE) |
+              A3XX_SP_FS_OUTPUT_REG_DEPTH_REGID(posz_regid) |
+              A3XX_SP_FS_OUTPUT_REG_MRT(MAX2(1, nr) - 1));
+   dr_cs_pkt0(cs, REG_A3XX_SP_FS_MRT_REG(0), DR_A3XX_MAX_RTS);
+   for (uint32_t i = 0; i < DR_A3XX_MAX_RTS; i++) {
+      const uint32_t reg = ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + i);
+      const enum pipe_format format =
+         i < nr ? vk_format_to_pipe_format(r->color_format[i])
+                : PIPE_FORMAT_NONE;
+
+      dr_cs_emit(cs, A3XX_SP_FS_MRT_REG_REGID(reg) |
+                     COND(reg & HALF_REG_ID,
+                          A3XX_SP_FS_MRT_REG_HALF_PRECISION) |
+                     COND(format && util_format_is_pure_uint(format),
+                          A3XX_SP_FS_MRT_REG_UINT) |
+                     COND(format && util_format_is_pure_sint(format),
+                          A3XX_SP_FS_MRT_REG_SINT));
+   }
+
+   /* two bits of the interpolation and one of the flat shading a component */
+   uint32_t vinterp[4] = { 0 }, flatshade[2] = { 0 };
+   for (int j = -1; (j = ir3_next_varying(fs, j)) < (int)fs->inputs_count;) {
+      uint32_t loc = fs->inputs[j].inloc;
+
+      if (!fs->inputs[j].flat)
+         continue;
+      u_foreach_bit(c, fs->inputs[j].compmask) {
+         vinterp[loc / 16] |= FLAT << ((loc % 16) * 2);
+         flatshade[loc / 32] |= 1u << (loc % 32);
+         loc++;
+      }
+   }
+
+   dr_cs_pkt0(cs, REG_A3XX_VPC_ATTR, 2);
+   dr_cs_emit(cs, A3XX_VPC_ATTR_TOTALATTR(fs->total_in) |
+                  A3XX_VPC_ATTR_THRDASSIGN(1) | A3XX_VPC_ATTR_LMSIZE(1) |
+                  COND(vs->writes_psize, A3XX_VPC_ATTR_PSIZE));
+   dr_cs_emit(cs, A3XX_VPC_PACK_NUMFPNONPOSVAR(fs->total_in) |
+                  A3XX_VPC_PACK_NUMNONPOSVSVAR(fs->total_in));
+   dr_cs_pkt0(cs, REG_A3XX_VPC_VARYING_INTERP_MODE(0), 4);
+   for (uint32_t i = 0; i < 4; i++)
+      dr_cs_emit(cs, vinterp[i]);
+   /* TODO: gl_PointCoord */
+   dr_cs_pkt0(cs, REG_A3XX_VPC_VARYING_PS_REPL_MODE(0), 4);
+   for (uint32_t i = 0; i < 4; i++)
+      dr_cs_emit(cs, 0);
+   dr_cs_pkt0(cs, REG_A3XX_SP_FS_FLAT_SHAD_MODE_REG_0, 2);
+   dr_cs_emit(cs, flatshade[0]);
+   dr_cs_emit(cs, flatshade[1]);
+
+   dr_a3xx_emit_instrs(cs, s_vs);
+   dr_a3xx_emit_instrs(cs, s_fs);
+}
+
+/*
+ * The fixed function state
+ */
+
+static void
+dr_a3xx_emit_vertex_input(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
+{
+   const struct vk_dynamic_graphics_state *dyn =
+      &cmd->vk.dynamic_graphics_state;
+   const struct vk_vertex_input_state *vi = dyn->vi;
+   const struct ir3_shader_variant *vs = shader->variant;
+   const uint32_t vertex_regid =
+      ir3_find_sysval_regid(vs, SYSTEM_VALUE_VERTEX_ID_ZERO_BASE);
+   const uint32_t instance_regid =
+      ir3_find_sysval_regid(vs, SYSTEM_VALUE_INSTANCE_ID);
+   const bool sysvals = VALIDREG(vertex_regid) || VALIDREG(instance_regid);
+   struct dr_cs *cs = &cmd->cs;
+   uint32_t inputs[DR_A3XX_MAX_VBS], count = 0, total_in = 0;
+
+   for (uint32_t i = 0; i < vs->inputs_count; i++) {
+      if (vs->inputs[i].sysval || !vs->inputs[i].compmask ||
+          count == ARRAY_SIZE(inputs))
+         continue;
+      const uint32_t loc = vs->inputs[i].slot - VERT_ATTRIB_GENERIC0;
+      if (vi->attributes_valid & BITFIELD_BIT(loc))
+         inputs[count++] = i;
+   }
+
+   for (uint32_t j = 0; j < count; j++) {
+      const uint32_t i = inputs[j];
+      const uint32_t loc = vs->inputs[i].slot - VERT_ATTRIB_GENERIC0;
+      const struct vk_vertex_attribute_state *attr = &vi->attributes[loc];
+      const struct vk_vertex_binding_state *binding =
+         &vi->bindings[attr->binding];
+      const struct dr_vertex_buffer *vb = &cmd->state.vb[attr->binding];
+      const enum pipe_format format = vk_format_to_pipe_format(attr->format);
+      const uint32_t size = util_format_get_blocksize(format);
+      const bool next = j + 1 < count || sysvals;
+
+      /* TODO: the bounds of the buffer */
+      dr_cs_pkt0(cs, REG_A3XX_VFD_FETCH(j), 2);
+      dr_cs_emit(cs, A3XX_VFD_FETCH_INSTR_0_FETCHSIZE(size - 1) |
+                     A3XX_VFD_FETCH_INSTR_0_BUFSTRIDE(
+                        dyn->vi_binding_strides[attr->binding]) |
+                     COND(next, A3XX_VFD_FETCH_INSTR_0_SWITCHNEXT) |
+                     A3XX_VFD_FETCH_INSTR_0_INDEXCODE(j) |
+                     COND(binding->input_rate == VK_VERTEX_INPUT_RATE_INSTANCE,
+                          A3XX_VFD_FETCH_INSTR_0_INSTANCED) |
+                     A3XX_VFD_FETCH_INSTR_0_STEPRATE(
+                        MAX2(1, binding->divisor)));
+      dr_cs_emit(cs, vb->iova + attr->offset);
+      dr_cs_reg0(cs, REG_A3XX_VFD_DECODE_INSTR(j),
+                 A3XX_VFD_DECODE_INSTR_CONSTFILL |
+                 A3XX_VFD_DECODE_INSTR_WRITEMASK(vs->inputs[i].compmask) |
+                 A3XX_VFD_DECODE_INSTR_FORMAT(dr_a3xx_pipe2vtx(format)) |
+                 A3XX_VFD_DECODE_INSTR_SWAP(dr_a3xx_pipe2swap(format)) |
+                 A3XX_VFD_DECODE_INSTR_REGID(vs->inputs[i].regid) |
+                 A3XX_VFD_DECODE_INSTR_SHIFTCNT(size) |
+                 A3XX_VFD_DECODE_INSTR_LASTCOMPVALID |
+                 COND(util_format_is_pure_integer(format),
+                      A3XX_VFD_DECODE_INSTR_INT) |
+                 COND(next, A3XX_VFD_DECODE_INSTR_SWITCHNEXT));
+      total_in += util_bitcount(vs->inputs[i].compmask);
+   }
+
+   /* the hardware takes no draw without a vertex buffer: a byte of the
+    * shader
+    */
+   if (!count) {
+      dr_cs_pkt0(cs, REG_A3XX_VFD_FETCH(0), 2);
+      dr_cs_emit(cs, A3XX_VFD_FETCH_INSTR_0_FETCHSIZE(0) |
+                     A3XX_VFD_FETCH_INSTR_0_BUFSTRIDE(0) |
+                     COND(sysvals, A3XX_VFD_FETCH_INSTR_0_SWITCHNEXT) |
+                     A3XX_VFD_FETCH_INSTR_0_INDEXCODE(0) |
+                     A3XX_VFD_FETCH_INSTR_0_STEPRATE(1));
+      dr_cs_emit(cs, shader->iova);
+      dr_cs_reg0(cs, REG_A3XX_VFD_DECODE_INSTR(0),
+                 A3XX_VFD_DECODE_INSTR_CONSTFILL |
+                 A3XX_VFD_DECODE_INSTR_WRITEMASK(0x1) |
+                 A3XX_VFD_DECODE_INSTR_FORMAT(VFMT_8_UNORM) |
+                 A3XX_VFD_DECODE_INSTR_SWAP(XYZW) |
+                 A3XX_VFD_DECODE_INSTR_REGID(regid(0, 0)) |
+                 A3XX_VFD_DECODE_INSTR_SHIFTCNT(1) |
+                 A3XX_VFD_DECODE_INSTR_LASTCOMPVALID |
+                 COND(sysvals, A3XX_VFD_DECODE_INSTR_SWITCHNEXT));
+      count = total_in = 1;
+   }
+
+   dr_cs_pkt0(cs, REG_A3XX_VFD_CONTROL_0, 2);
+   dr_cs_emit(cs, A3XX_VFD_CONTROL_0_TOTALATTRTOVS(total_in) |
+                  A3XX_VFD_CONTROL_0_PACKETSIZE(2) |
+                  A3XX_VFD_CONTROL_0_STRMDECINSTRCNT(count) |
+                  A3XX_VFD_CONTROL_0_STRMFETCHINSTRCNT(count));
+   dr_cs_emit(cs, A3XX_VFD_CONTROL_1_MAXSTORAGE(1) |
+                  A3XX_VFD_CONTROL_1_REGID4VTX(vertex_regid) |
+                  A3XX_VFD_CONTROL_1_REGID4INST(instance_regid));
+   dr_cs_reg0(cs, REG_A3XX_VFD_VS_THREADING_THRESHOLD,
+              A3XX_VFD_VS_THREADING_THRESHOLD_REGID_THRESHOLD(15) |
+              A3XX_VFD_VS_THREADING_THRESHOLD_REGID_VTXCNT(regid(63, 0)));
+}
+
+static void
+dr_a3xx_emit_viewport_scissor(struct dr_cmd_buffer *cmd)
+{
+   const struct vk_dynamic_graphics_state *dyn =
+      &cmd->vk.dynamic_graphics_state;
+   const VkViewport *vp = &dyn->vp.viewports[0];
+   const VkRect2D *sc = &dyn->vp.scissors[0];
+   const VkRect2D *area = &cmd->state.render.area;
+   struct dr_cs *cs = &cmd->cs;
+
+   int32_t minx = MAX2(sc->offset.x, area->offset.x);
+   int32_t miny = MAX2(sc->offset.y, area->offset.y);
+   int32_t maxx = MIN2((int64_t)sc->offset.x + sc->extent.width,
+                       (int64_t)area->offset.x + area->extent.width);
+   int32_t maxy = MIN2((int64_t)sc->offset.y + sc->extent.height,
+                       (int64_t)area->offset.y + area->extent.height);
+   /* an empty one: the top left past the bottom right */
+   if (maxx <= minx || maxy <= miny) {
+      minx = miny = 1;
+      maxx = maxy = 1;
+   }
+
+   dr_cs_pkt0(cs, REG_A3XX_GRAS_SC_WINDOW_SCISSOR_TL, 2);
+   dr_cs_emit(cs, A3XX_GRAS_SC_WINDOW_SCISSOR_TL_X(minx) |
+                  A3XX_GRAS_SC_WINDOW_SCISSOR_TL_Y(miny));
+   dr_cs_emit(cs, A3XX_GRAS_SC_WINDOW_SCISSOR_BR_X(maxx - 1) |
+                  A3XX_GRAS_SC_WINDOW_SCISSOR_BR_Y(maxy - 1));
+
+   float zscale = vp->maxDepth - vp->minDepth, zoffset = vp->minDepth;
+   if (dyn->vp.depth_clip_negative_one_to_one) {
+      zscale *= 0.5f;
+      zoffset = (vp->minDepth + vp->maxDepth) * 0.5f;
+   }
+
+   dr_a3xx_wfi(cs);
+   dr_cs_pkt0(cs, REG_A3XX_GRAS_CL_VPORT_XOFFSET, 6);
+   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_XOFFSET(vp->x + vp->width / 2.0f - 0.5f));
+   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_XSCALE(vp->width / 2.0f));
+   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_YOFFSET(vp->y + vp->height / 2.0f - 0.5f));
+   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_YSCALE(vp->height / 2.0f));
+   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_ZOFFSET(zoffset));
+   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_ZSCALE(zscale));
+
+   dr_cs_pkt0(cs, REG_A3XX_RB_Z_CLAMP_MIN, 2);
+   dr_cs_emit(cs, (uint32_t)(MIN2(vp->minDepth, vp->maxDepth) * 0xffffff));
+   dr_cs_emit(cs, (uint32_t)(MAX2(vp->minDepth, vp->maxDepth) * 0xffffff));
+}
+
+static void
+dr_a3xx_emit_rasterizer(struct dr_cmd_buffer *cmd,
+                        const struct ir3_shader_variant *vs,
+                        const struct ir3_shader_variant *fs, bool indexed)
+{
+   const struct vk_dynamic_graphics_state *dyn =
+      &cmd->vk.dynamic_graphics_state;
+   const enum adreno_pa_su_sc_draw polymode =
+      dyn->rs.polygon_mode == VK_POLYGON_MODE_POINT ? PC_DRAW_POINTS :
+      dyn->rs.polygon_mode == VK_POLYGON_MODE_LINE  ? PC_DRAW_LINES :
+                                                      PC_DRAW_TRIANGLES;
+   struct dr_cs *cs = &cmd->cs;
+
+   dr_cs_reg0(cs, REG_A3XX_GRAS_SU_MODE_CONTROL,
+              A3XX_GRAS_SU_MODE_CONTROL_LINEHALFWIDTH(
+                 dyn->rs.line.width / 2.0f) |
+              COND(dyn->rs.cull_mode & VK_CULL_MODE_FRONT_BIT,
+                   A3XX_GRAS_SU_MODE_CONTROL_CULL_FRONT) |
+              COND(dyn->rs.cull_mode & VK_CULL_MODE_BACK_BIT,
+                   A3XX_GRAS_SU_MODE_CONTROL_CULL_BACK) |
+              COND(dyn->rs.front_face == VK_FRONT_FACE_CLOCKWISE,
+                   A3XX_GRAS_SU_MODE_CONTROL_FRONT_CW) |
+              COND(dyn->rs.depth_bias.enable,
+                   A3XX_GRAS_SU_MODE_CONTROL_POLY_OFFSET));
+   dr_cs_pkt0(cs, REG_A3XX_GRAS_SU_POINT_MINMAX, 2);
+   dr_cs_emit(cs, A3XX_GRAS_SU_POINT_MINMAX_MIN(1.0f) |
+                  A3XX_GRAS_SU_POINT_MINMAX_MAX(vs->writes_psize ? 4092.0f
+                                                                 : 1.0f));
+   dr_cs_emit(cs, A3XX_GRAS_SU_POINT_SIZE(1.0f));
+   dr_cs_pkt0(cs, REG_A3XX_GRAS_SU_POLY_OFFSET_SCALE, 2);
+   dr_cs_emit(cs, A3XX_GRAS_SU_POLY_OFFSET_SCALE_VAL(
+                     dyn->rs.depth_bias.slope_factor));
+   dr_cs_emit(cs, A3XX_GRAS_SU_POLY_OFFSET_OFFSET(
+                     dyn->rs.depth_bias.constant_factor * 2.0f));
+
+   const uint32_t coord = ir3_find_sysval_regid(fs, SYSTEM_VALUE_FRAG_COORD);
+#define IJ(sysval, bit)                                                        \
+   COND(VALIDREG(ir3_find_sysval_regid(fs, SYSTEM_VALUE_BARYCENTRIC_##sysval)), \
+        A3XX_GRAS_CL_CLIP_CNTL_##bit)
+   dr_cs_reg0(cs, REG_A3XX_GRAS_CL_CLIP_CNTL,
+              COND(!dyn->vp.depth_clip_negative_one_to_one,
+                   A3XX_GRAS_CL_CLIP_CNTL_ZERO_GB_SCALE_Z) |
+              COND(!vk_rasterization_state_depth_clip_enable(&dyn->rs),
+                   A3XX_GRAS_CL_CLIP_CNTL_CLIP_DISABLE) |
+              IJ(PERSP_PIXEL, IJ_PERSP_CENTER) |
+              IJ(LINEAR_PIXEL, IJ_NON_PERSP_CENTER) |
+              IJ(PERSP_CENTROID, IJ_PERSP_CENTROID) |
+              IJ(LINEAR_CENTROID, IJ_NON_PERSP_CENTROID) |
+              COND(VALIDREG(coord), A3XX_GRAS_CL_CLIP_CNTL_IJ_PERSP_CENTER) |
+              COND(fs->writes_pos, A3XX_GRAS_CL_CLIP_CNTL_ZCLIP_DISABLE) |
+              COND(fs->fragcoord_compmask, A3XX_GRAS_CL_CLIP_CNTL_ZCOORD |
+                                           A3XX_GRAS_CL_CLIP_CNTL_WCOORD));
+#undef IJ
+
+   /* 0 without varyings, at least 2 with */
+   uint32_t stride = DIV_ROUND_UP(fs->total_in, 4);
+   if (stride)
+      stride = MAX2(stride, 2);
+   dr_cs_reg0(cs, REG_A3XX_PC_PRIM_VTX_CNTL,
+              A3XX_PC_PRIM_VTX_CNTL_STRIDE_IN_VPC(stride) |
+              A3XX_PC_PRIM_VTX_CNTL_POLYMODE_FRONT_PTYPE(polymode) |
+              A3XX_PC_PRIM_VTX_CNTL_POLYMODE_BACK_PTYPE(polymode) |
+              COND(polymode != PC_DRAW_TRIANGLES,
+                   A3XX_PC_PRIM_VTX_CNTL_POLYMODE_ENABLE) |
+              COND(indexed && dyn->ia.primitive_restart_enable,
+                   A3XX_PC_PRIM_VTX_CNTL_PRIMITIVE_RESTART) |
+              COND(dyn->rs.provoking_vertex ==
+                      VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT,
+                   A3XX_PC_PRIM_VTX_CNTL_PROVOKING_VTX_LAST) |
+              COND(vs->writes_psize, A3XX_PC_PRIM_VTX_CNTL_PSIZE));
+   dr_cs_reg0(cs, REG_A3XX_PC_RESTART_INDEX,
+              !indexed || cmd->state.index_bytes == 4 ? 0xffffffff :
+              cmd->state.index_bytes == 2 ? 0xffff : 0xff);
+}
+
+static enum a3xx_rb_blend_opcode
+dr_a3xx_blend_op(VkBlendOp op)
+{
+   switch (op) {
+   case VK_BLEND_OP_SUBTRACT: return BLEND_SRC_MINUS_DST;
+   case VK_BLEND_OP_REVERSE_SUBTRACT: return BLEND_DST_MINUS_SRC;
+   case VK_BLEND_OP_MIN: return BLEND_MIN_DST_SRC;
+   case VK_BLEND_OP_MAX: return BLEND_MAX_DST_SRC;
+   default: return BLEND_DST_PLUS_SRC;
+   }
+}
+
+static void
+dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *fs)
+{
+   const struct vk_dynamic_graphics_state *dyn =
+      &cmd->vk.dynamic_graphics_state;
+   const struct dr_render_state *r = &cmd->state.render;
+   struct dr_cs *cs = &cmd->cs;
+   uint32_t pitch = 0;
+
+   for (uint32_t i = 0; i < DR_A3XX_MAX_RTS; i++) {
+      const struct vk_color_blend_attachment_state *att =
+         &dyn->cb.attachments[i];
+      uint32_t control = 0, blend_control = 0;
+
+      if (i < r->color_count && r->color[i]) {
+         const struct dr_image *image =
+            container_of(r->color[i]->vk.image, struct dr_image, vk);
+         const enum pipe_format format = r->color[i]->format;
+         const struct util_format_description *desc =
+            util_format_description(format);
+         const bool integer = util_format_is_pure_integer(format);
+         const bool logic_op = dyn->cb.logic_op_enable && !integer &&
+                               !util_format_is_float(format) &&
+                               !util_format_is_srgb(format);
+         const uint32_t write_mask =
+            (dyn->cb.color_write_enables & BITFIELD_BIT(i)) ? att->write_mask
+                                                           : 0;
+
+         pitch = fdl_pitch(&image->layout[0], r->color[i]->vk.base_mip_level) /
+                 util_format_get_blocksize(format);
+
+         control = A3XX_RB_MRT_CONTROL_COMPONENT_ENABLE(write_mask) |
+                   A3XX_RB_MRT_CONTROL_ROP_CODE(
+                      logic_op ? dr_rop(dyn->cb.logic_op) : ROP_COPY);
+         if (att->blend_enable && !dyn->cb.logic_op_enable && !integer) {
+            control |= A3XX_RB_MRT_CONTROL_READ_DEST_ENABLE |
+                       A3XX_RB_MRT_CONTROL_BLEND |
+                       COND(util_format_has_alpha(format),
+                            A3XX_RB_MRT_CONTROL_BLEND2);
+         }
+         if ((logic_op && dr_rop_reads_dst(dyn->cb.logic_op)) ||
+             (util_format_get_component_bits(
+                 format, UTIL_FORMAT_COLORSPACE_RGB, 0) < 8 &&
+              !util_format_colormask_full(desc, write_mask)))
+            control |= A3XX_RB_MRT_CONTROL_READ_DEST_ENABLE;
+
+         blend_control =
+            A3XX_RB_MRT_BLEND_CONTROL_RGB_SRC_FACTOR(
+               dr_blend_factor(att->src_color_blend_factor)) |
+            A3XX_RB_MRT_BLEND_CONTROL_RGB_BLEND_OPCODE(
+               dr_a3xx_blend_op(att->color_blend_op)) |
+            A3XX_RB_MRT_BLEND_CONTROL_RGB_DEST_FACTOR(
+               dr_blend_factor(att->dst_color_blend_factor)) |
+            A3XX_RB_MRT_BLEND_CONTROL_ALPHA_SRC_FACTOR(
+               dr_blend_factor(att->src_alpha_blend_factor)) |
+            A3XX_RB_MRT_BLEND_CONTROL_ALPHA_BLEND_OPCODE(
+               dr_a3xx_blend_op(att->alpha_blend_op)) |
+            A3XX_RB_MRT_BLEND_CONTROL_ALPHA_DEST_FACTOR(
+               dr_blend_factor(att->dst_alpha_blend_factor)) |
+            COND(!util_format_is_float(format),
+                 A3XX_RB_MRT_BLEND_CONTROL_CLAMP_ENABLE);
+      }
+
+      dr_cs_reg0(cs, REG_A3XX_RB_MRT_CONTROL(i), control);
+      dr_cs_reg0(cs, REG_A3XX_RB_MRT_BLEND_CONTROL(i), blend_control);
+   }
+
+   dr_cs_reg0(cs, REG_A3XX_RB_MSAA_CONTROL,
+              A3XX_RB_MSAA_CONTROL_DISABLE |
+              A3XX_RB_MSAA_CONTROL_SAMPLES(MSAA_ONE) |
+              A3XX_RB_MSAA_CONTROL_SAMPLE_MASK(dyn->ms.sample_mask & 0xffff));
+   dr_cs_reg0(cs, REG_A3XX_RB_RENDER_CONTROL,
+              A3XX_RB_RENDER_CONTROL_BIN_WIDTH(pitch) |
+              COND(fs->frag_face, A3XX_RB_RENDER_CONTROL_FACENESS) |
+              A3XX_RB_RENDER_CONTROL_COORD_MASK(fs->fragcoord_compmask) |
+              COND(dyn->rs.rasterizer_discard_enable,
+                   A3XX_RB_RENDER_CONTROL_DISABLE_COLOR_PIPE) |
+              COND(fs->dual_src_blend,
+                   A3XX_RB_RENDER_CONTROL_DUAL_COLOR_IN_ENABLE) |
+              COND(dyn->ms.alpha_to_coverage_enable,
+                   A3XX_RB_RENDER_CONTROL_ALPHA_TO_COVERAGE));
+   dr_cs_reg0(cs, REG_A3XX_RB_DEPTH_CONTROL,
+              COND(fs->writes_pos, A3XX_RB_DEPTH_CONTROL_FRAG_WRITES_Z) |
+              COND(fs->writes_pos || fs->no_earlyz || fs->has_kill,
+                   A3XX_RB_DEPTH_CONTROL_EARLY_Z_DISABLE));
+
+   const float *bc = dyn->cb.blend_constants;
+   dr_cs_pkt0(cs, REG_A3XX_RB_BLEND_RED, 4);
+   for (uint32_t i = 0; i < 4; i++) {
+      dr_cs_emit(cs, A3XX_RB_BLEND_RED_UINT(CLAMP(bc[i], 0.f, 1.f) * 0xff) |
+                     A3XX_RB_BLEND_RED_FLOAT(bc[i]));
+   }
+}
+
+/*
+ * The draws
+ */
+
+static bool
+dr_a3xx_draw_state(struct dr_cmd_buffer *cmd, bool indexed)
+{
+   struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+   struct dr_cs *cs = &cmd->cs;
+
+   if (!cmd->state.shaders[MESA_SHADER_VERTEX] || !cmd->state.render.active)
+      return false;
+   if (!cmd->state.dirty && BITSET_IS_EMPTY(dyn->dirty) &&
+       indexed == cmd->state.indexed)
+      return true;
+
+   struct dr_a3xx_stage vs, fs;
+   dr_a3xx_setup_stages(cmd, &vs, &fs);
+
+   dr_a3xx_emit_blend(cmd, fs.v);
+   dr_a3xx_emit_rasterizer(cmd, vs.v, fs.v, indexed);
+   dr_a3xx_emit_viewport_scissor(cmd);
+   dr_a3xx_emit_program(cmd, &vs, &fs);
+
+   dr_cs_pkt3(cs, CP_EVENT_WRITE, 1);
+   dr_cs_emit(cs, HLSQ_FLUSH);
+   dr_a3xx_emit_shader_consts(cmd, vs.shader);
+   dr_a3xx_emit_shader_consts(cmd, fs.shader);
+
+   dr_a3xx_emit_vertex_input(cmd, vs.shader);
+
+   cmd->state.dirty = 0;
+   cmd->state.indexed = indexed;
+   vk_dynamic_graphics_state_clear_dirty(dyn);
+   return true;
+}
+
+static void
+dr_a3xx_emit_vs_params(struct dr_cs *cs, const struct ir3_shader_variant *vs,
+                       uint32_t draw_id, uint32_t vertex_base,
+                       uint32_t first_instance, bool indexed)
+{
+   const struct ir3_const_allocation *alloc =
+      &ir3_const_state(vs)->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS];
+   uint32_t params[8] = { 0 };
+
+   if (!alloc->size_vec4 || alloc->offset_vec4 >= vs->constlen)
+      return;
+
+   params[IR3_DP_VS(draw_id)] = draw_id;
+   params[IR3_DP_VS(vtxid_base)] = vertex_base;
+   params[IR3_DP_VS(instid_base)] = first_instance;
+   params[IR3_DP_VS(is_indexed_draw)] = indexed ? ~0u : 0;
+   dr_a3xx_emit_consts(cs, MESA_SHADER_VERTEX, alloc->offset_vec4,
+                       MIN2(2, vs->constlen - alloc->offset_vec4) * 4, params);
+}
+
+static void
+dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
+             uint32_t instances, uint32_t first, int32_t vertex_offset,
+             uint32_t first_instance, uint32_t draw_id)
+{
+   const struct vk_dynamic_graphics_state *dyn =
+      &cmd->vk.dynamic_graphics_state;
+   struct dr_cs *cs = &cmd->cs;
+
+   if (!count || !instances || !dr_a3xx_draw_state(cmd, indexed))
+      return;
+
+   const struct ir3_shader_variant *vs =
+      cmd->state.shaders[MESA_SHADER_VERTEX]->variant;
+   const uint32_t vertex_base = indexed ? vertex_offset : first;
+   const uint32_t bytes = cmd->state.index_bytes;
+   enum pc_di_primtype prim = dr_primtype(dyn->ia.primitive_topology);
+   if (prim == DI_PT_POINTLIST && vs->writes_psize)
+      prim = DI_PT_POINTLIST_PSIZE;
+
+   /* the packet has 8 bits for the instances */
+   for (uint32_t done = 0; done < instances; done += 256) {
+      const uint32_t n = MIN2(instances - done, 256);
+      const enum pc_di_index_size size = !indexed ? INDEX_SIZE_IGN :
+                                         bytes == 4 ? INDEX_SIZE_32_BIT :
+                                         bytes == 2 ? INDEX_SIZE_16_BIT
+                                                    : INDEX_SIZE_8_BIT;
+
+      dr_a3xx_emit_vs_params(cs, vs, draw_id, vertex_base,
+                             first_instance + done, indexed);
+
+      dr_cs_pkt0(cs, REG_A3XX_VFD_INDEX_MIN, 4);
+      dr_cs_emit(cs, 0);
+      dr_cs_emit(cs, ~0u);
+      dr_cs_emit(cs, first_instance + done);
+      dr_cs_emit(cs, vertex_base);
+
+      dr_cs_pkt3(cs, CP_DRAW_INDX, indexed ? 5 : 3);
+      dr_cs_emit(cs, 0);
+      dr_cs_emit(cs, prim |
+                     (indexed ? DI_SRC_SEL_DMA : DI_SRC_SEL_AUTO_INDEX) << 6 |
+                     IGNORE_VISIBILITY << 9 | (size & 1) << 11 |
+                     (size >> 1) << 13 | 1 << 14 | (n - 1) << 24);
+      dr_cs_emit(cs, count);
+      if (indexed) {
+         dr_cs_emit(cs, cmd->state.index_iova + first * bytes);
+         dr_cs_emit(cs, count * bytes);
+      }
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_a3xx_CmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount,
+                uint32_t instanceCount, uint32_t firstVertex,
+                uint32_t firstInstance)
+{
+   VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
+
+   dr_a3xx_draw(cmd, false, vertexCount, instanceCount, firstVertex, 0,
+                firstInstance, 0);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_a3xx_CmdDrawIndexed(VkCommandBuffer commandBuffer, uint32_t indexCount,
+                       uint32_t instanceCount, uint32_t firstIndex,
+                       int32_t vertexOffset, uint32_t firstInstance)
+{
+   VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
+
+   dr_a3xx_draw(cmd, true, indexCount, instanceCount, firstIndex, vertexOffset,
+                firstInstance, 0);
+}
+
+/* The binding of the buffers, which emits nothing: that of a5xx */
+VKAPI_ATTR void VKAPI_CALL
+dr_a3xx_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer,
+                              uint32_t firstBinding, uint32_t bindingCount,
+                              const VkBuffer *pBuffers,
+                              const VkDeviceSize *pOffsets,
+                              const VkDeviceSize *pSizes,
+                              const VkDeviceSize *pStrides)
+{
+   dr_a5xx_CmdBindVertexBuffers2(commandBuffer, firstBinding, bindingCount,
+                                 pBuffers, pOffsets, pSizes, pStrides);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_a3xx_CmdBindIndexBuffer2(VkCommandBuffer commandBuffer, VkBuffer buffer,
+                            VkDeviceSize offset, VkDeviceSize size,
+                            VkIndexType indexType)
+{
+   dr_a5xx_CmdBindIndexBuffer2(commandBuffer, buffer, offset, size, indexType);
+}
