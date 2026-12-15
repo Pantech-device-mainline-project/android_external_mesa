@@ -393,6 +393,18 @@ dr_a3xx_emit_pvtmem(struct dr_cs *cs, const struct dr_shader *shader,
                      shader->pvtmem.per_sp_size));
 }
 
+/* 16 pixels in a thread, or 8 of them with more registers than the SP has for
+ * 16: past it the GPU hangs, or the values are wrong
+ */
+static enum a3xx_threadsize
+dr_a3xx_fs_threadsize(const struct ir3_shader_variant *fs)
+{
+   const uint32_t regs = fs->info.max_reg + 1 +
+                         DIV_ROUND_UP(fs->info.max_half_reg + 1, 2);
+
+   return regs <= IR3_A3XX_MAX_DOUBLE_REGS ? FOUR_QUADS : TWO_QUADS;
+}
+
 static void
 dr_a3xx_emit_instrs(struct dr_cs *cs, const struct dr_a3xx_stage *s)
 {
@@ -416,6 +428,7 @@ dr_a3xx_emit_program(struct dr_cmd_buffer *cmd, const struct dr_a3xx_stage *s_vs
 {
    const struct ir3_shader_variant *vs = s_vs->v, *fs = s_fs->v;
    const struct dr_render_state *r = &cmd->state.render;
+   const enum a3xx_threadsize threadsize = dr_a3xx_fs_threadsize(fs);
    const uint32_t constmode = vs->constlen + fs->constlen > 256;
    const uint32_t nr = cmd->rp_bin_pass ? 0 : r->color_count;
    struct dr_cs *cs = &cmd->cs;
@@ -433,7 +446,7 @@ dr_a3xx_emit_program(struct dr_cmd_buffer *cmd, const struct dr_a3xx_stage *s_vs
                                                            : regid(63, 0);
 
    dr_cs_pkt0(cs, REG_A3XX_HLSQ_CONTROL_0_REG, 6);
-   dr_cs_emit(cs, A3XX_HLSQ_CONTROL_0_REG_FSTHREADSIZE(FOUR_QUADS) |
+   dr_cs_emit(cs, A3XX_HLSQ_CONTROL_0_REG_FSTHREADSIZE(threadsize) |
                   A3XX_HLSQ_CONTROL_0_REG_FSSUPERTHREADENABLE |
                   A3XX_HLSQ_CONTROL_0_REG_CONSTMODE(constmode) |
                   A3XX_HLSQ_CONTROL_0_REG_SPSHADERRESTART |
@@ -521,7 +534,7 @@ dr_a3xx_emit_program(struct dr_cmd_buffer *cmd, const struct dr_a3xx_stage *s_vs
                      fs->info.max_half_reg + 1) |
                   A3XX_SP_FS_CTRL_REG0_FULLREGFOOTPRINT(fs->info.max_reg + 1) |
                   A3XX_SP_FS_CTRL_REG0_INOUTREGOVERLAP |
-                  A3XX_SP_FS_CTRL_REG0_THREADSIZE(FOUR_QUADS) |
+                  A3XX_SP_FS_CTRL_REG0_THREADSIZE(threadsize) |
                   A3XX_SP_FS_CTRL_REG0_SUPERTHREADMODE |
                   COND(fs->need_pixlod, A3XX_SP_FS_CTRL_REG0_PIXLODENABLE) |
                   A3XX_SP_FS_CTRL_REG0_LENGTH(s_fs->instrlen));

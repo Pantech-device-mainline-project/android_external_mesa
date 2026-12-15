@@ -29,6 +29,9 @@ struct ir3_instruction;
 struct ir3_block;
 struct linear_context;
 
+/* The registers, two half ones as one, of a thread of 16 on a3xx */
+#define IR3_A3XX_MAX_DOUBLE_REGS 31
+
 struct ir3_info {
    /* Size in bytes of the shader binary, including NIR constants and
     * padding
