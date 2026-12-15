@@ -18,6 +18,18 @@
  */
 #define DR_A3XX_CS_SCRATCH_VEC4 6
 
+/* A register as CP_SET_CONSTANT names it */
+#define CP_SET_CONSTANT_0_REG(reg) ((0x4 << 16) | ((reg) - 0x2000))
+
+/* What downstream leaves in the register after a dispatch, 0x1e000050 */
+#define DR_A3XX_HLSQ_CONTROL_0_END \
+   (A3XX_HLSQ_CONTROL_0_REG_FSTHREADSIZE(FOUR_QUADS) | \
+    A3XX_HLSQ_CONTROL_0_REG_FSSUPERTHREADENABLE | \
+    A3XX_HLSQ_CONTROL_0_REG_FSONLYTEX | \
+    A3XX_HLSQ_CONTROL_0_REG_CHUNKDISABLE | \
+    A3XX_HLSQ_CONTROL_0_REG_CONSTMODE(1) | \
+    A3XX_HLSQ_CONTROL_0_REG_LAZYUPDATEDISABLE)
+
 struct dr_a3xx_cs_scratch {
    uint32_t next;
 };
@@ -100,6 +112,11 @@ dr_a3xx_dispatch(struct dr_cmd_buffer *cmd, const uint32_t base[3],
    const bool buffer = v->instrlen <= 128;
    const uint32_t instrlen = buffer ? v->instrlen : 256;
 
+   /* The first dispatch after draws hangs unless a context register is written
+    * and waited for before the compute mode is turned on.
+    */
+   dr_a3xx_wfi(cs);
+   dr_cs_reg0(cs, REG_A3XX_HLSQ_CONTROL_0_REG, DR_A3XX_HLSQ_CONTROL_0_END);
    dr_a3xx_wfi(cs);
 
    dr_cs_pkt0(cs, REG_A3XX_UCHE_CACHE_INVALIDATE0_REG, 2);
@@ -229,6 +246,19 @@ dr_a3xx_dispatch(struct dr_cmd_buffer *cmd, const uint32_t base[3],
 
    dr_cs_pkt3(cs, CP_RUN_OPENCL, 1);
    dr_cs_emit(cs, 0);
+   dr_a3xx_wfi(cs);
+
+   /* Out of the compute mode, as downstream ends its dispatches: with it left
+    * on, the first dispatch of the next submit may hang.
+    */
+   dr_cs_reg0(cs, REG_A3XX_HLSQ_CL_CONTROL_0_REG, 0);
+   dr_a3xx_wfi(cs);
+   dr_cs_reg0(cs, REG_A3XX_HLSQ_CONTROL_0_REG,
+              DR_A3XX_HLSQ_CONTROL_0_END | A3XX_HLSQ_CONTROL_0_REG_COMPUTEMODE);
+   dr_a3xx_wfi(cs);
+   dr_cs_pkt3(cs, CP_SET_CONSTANT, 2);
+   dr_cs_emit(cs, CP_SET_CONSTANT_0_REG(REG_A3XX_HLSQ_CONTROL_0_REG));
+   dr_cs_emit(cs, DR_A3XX_HLSQ_CONTROL_0_END);
    dr_a3xx_wfi(cs);
 
    /* the draws have these registers otherwise */
