@@ -9,6 +9,7 @@
 #include "vk_format.h"
 #include "vk_android.h"
 
+#include "dr_a3xx.h"
 #include "dr_physical_device.h"
 
 bool
@@ -82,12 +83,18 @@ dr_format_ycbcr_supported(VkFormat format)
 }
 
 static void
-dr_get_format_features(VkFormat vk_format, VkFormatFeatureFlags2 *linear,
+dr_get_format_features(const struct dr_physical_device *pdev,
+                       VkFormat vk_format, VkFormatFeatureFlags2 *linear,
                        VkFormatFeatureFlags2 *optimal,
                        VkFormatFeatureFlags2 *buffer)
 {
    enum pipe_format format = vk_format_to_pipe_format(vk_format);
    const struct util_format_description *desc = util_format_description(format);
+
+   if (pdev->info->chip == 3) {
+      dr_a3xx_get_format_features(format, linear, optimal, buffer);
+      return;
+   }
 
    *linear = *optimal = *buffer = 0;
 
@@ -195,9 +202,10 @@ dr_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
                                       VkFormat format,
                                       VkFormatProperties2 *pFormatProperties)
 {
+   VK_FROM_HANDLE(dr_physical_device, pdev, physicalDevice);
    VkFormatFeatureFlags2 linear, optimal, buffer;
 
-   dr_get_format_features(format, &linear, &optimal, &buffer);
+   dr_get_format_features(pdev, format, &linear, &optimal, &buffer);
 
    pFormatProperties->formatProperties = (VkFormatProperties) {
       .linearTilingFeatures = vk_format_features2_to_features(linear),
@@ -256,7 +264,7 @@ dr_GetPhysicalDeviceImageFormatProperties2(
 
    *props = (VkImageFormatProperties) { 0 };
 
-   dr_get_format_features(info->format, &linear, &optimal, &buffer);
+   dr_get_format_features(pdev, info->format, &linear, &optimal, &buffer);
 
    switch (info->tiling) {
    case VK_IMAGE_TILING_LINEAR:

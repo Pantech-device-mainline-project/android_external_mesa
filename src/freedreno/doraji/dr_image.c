@@ -17,6 +17,7 @@
 
 #include "fdl/freedreno_lrz_layout.h"
 
+#include "dr_a3xx.h"
 #include "dr_bo.h"
 #include "dr_buffer.h"
 #include "dr_device.h"
@@ -118,6 +119,11 @@ dr_image_plane_layout(const struct dr_physical_device *pdev,
    const bool zs = util_format_is_depth_or_stencil(format);
    uint32_t tile_mode = TILE5_LINEAR;
 
+   if (pdev->info->chip == 3) {
+      dr_a3xx_image_plane_layout(image, plane, format);
+      return;
+   }
+
    if (image->vk.tiling == VK_IMAGE_TILING_OPTIMAL) {
       /* the depth and stencil buffers are tiled: the small parts write
        * them tiled whatever they are told.  The colour images tiled but
@@ -207,7 +213,7 @@ dr_image_layout(const struct dr_physical_device *pdev, struct dr_image *image)
 
    /* LRZ, for the first level and layer, which a render pass uses */
    image->lrz_offset = 0;
-   if (vk_format_has_depth(image->vk.format) &&
+   if (pdev->info->chip == 5 && vk_format_has_depth(image->vk.format) &&
        image->vk.samples == VK_SAMPLE_COUNT_1_BIT &&
        (image->vk.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) &&
        !debug_get_option_nolrz()) {

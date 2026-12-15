@@ -18,6 +18,7 @@
 #include "common/freedreno_guardband.h"
 #include "fdl/fd5_format_table.h"
 
+#include "dr_a3xx.h"
 #include "dr_bo.h"
 #include "dr_buffer.h"
 #include "dr_cmd_buffer.h"
@@ -1719,6 +1720,11 @@ dr_cmd_set_layer(struct dr_cmd_buffer *cmd, uint32_t layer)
 
    if (r->view_mask || r->view == layer)
       return;
+
+   if (cs->dev->pdev->info->chip == 3) {
+      dr_a3xx_cmd_set_layer(cmd, layer);
+      return;
+   }
 
    /* a secondary knows not the targets: the primary wrote their bases for
     * each layer, see dr_cmd_write_layer_bases()
