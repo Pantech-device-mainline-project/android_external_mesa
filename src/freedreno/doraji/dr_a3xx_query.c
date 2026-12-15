@@ -333,4 +333,6 @@ dr_a3xx_CmdWaitEvents2(VkCommandBuffer commandBuffer, uint32_t eventCount,
 
    /* and what is after them sees what was before the set */
    dr_a3xx_emit_flush_all(&cmd->cs);
+   cmd->state.array_count = 0;
+   cmd->state.dirty |= DR_DIRTY_DESCRIPTORS;
 }

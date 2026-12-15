@@ -1046,6 +1046,14 @@ dr_a3xx_draw_state(struct dr_cmd_buffer *cmd, bool indexed)
        indexed == cmd->state.indexed)
       return true;
 
+   bool copied = false;
+   for (uint32_t i = 0; i <= MESA_SHADER_FRAGMENT; i++)
+      copied |= dr_a3xx_update_arrays(cmd, cmd->state.shaders[i]);
+   if (copied) {
+      dr_a3xx_emit_draw_init(cs);
+      dr_a3xx_emit_render_targets(cmd);
+   }
+
    struct dr_a3xx_stage vs, fs;
    dr_a3xx_setup_stages(cmd, &vs, &fs);
 

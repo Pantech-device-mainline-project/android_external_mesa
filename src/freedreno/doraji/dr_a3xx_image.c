@@ -143,6 +143,38 @@ dr_a3xx_wide_ms_descriptor(const struct dr_image_view *view,
           A3XX_TEX_CONST_3_LAYERSZ1(tile_row);
 }
 
+/* Whether a view is of layers that are not where the hardware takes those of
+ * an array to be: those of a cube, unless they are in units of 4K and of one
+ * level
+ */
+static bool
+dr_a3xx_needs_array(const struct dr_image_view *view,
+                    const struct dr_image *image)
+{
+   return (image->vk.create_flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) &&
+          (view->vk.view_type == VK_IMAGE_VIEW_TYPE_1D_ARRAY ||
+           view->vk.view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY) &&
+          view->vk.layer_count > 1 &&
+          (view->vk.level_count > 1 ||
+           image->layout[0].slices[view->vk.base_mip_level].size0 % 4096);
+}
+
+/* Where a level is in a layer of the copy of such a view: one after the other,
+ * all the layers being of the same size
+ */
+uint32_t
+dr_a3xx_array_offset(const struct dr_image_view *view, uint32_t level)
+{
+   const struct dr_image *image =
+      container_of(view->vk.image, struct dr_image, vk);
+   uint32_t offset = 0;
+
+   for (uint32_t i = 0; i < level; i++)
+      offset += image->layout[0].slices[view->vk.base_mip_level + i].size0;
+
+   return level == view->vk.level_count ? align(offset, 4096) : offset;
+}
+
 static void
 dr_a3xx_view_descriptor(const struct dr_image_view *view,
                         const struct dr_image *image, uint32_t plane,
@@ -151,11 +183,9 @@ dr_a3xx_view_descriptor(const struct dr_image_view *view,
    const struct fdl_layout *layout = &image->layout[plane];
    const uint32_t level = view->vk.base_mip_level;
    const bool zs = util_format_is_depth_or_stencil(format);
-   const bool cube =
-      image->vk.create_flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
    /* the pitch of the tiles is of a row of them, of 4 rows of texels */
    const uint32_t tile_shift = layout->tile_mode ? 2 : 0;
-   uint32_t level_count = view->vk.level_count;
+   const uint32_t level_count = view->vk.level_count;
    enum a3xx_tex_type type = A3XX_TEX_2D;
 
    uint32_t width = u_minify(layout->width0, level);
@@ -206,13 +236,10 @@ dr_a3xx_view_descriptor(const struct dr_image_view *view,
       FALLTHROUGH;
    case VK_IMAGE_VIEW_TYPE_2D_ARRAY:
       d[3] = A3XX_TEX_CONST_3_DEPTH(view->vk.layer_count - 1) |
-             A3XX_TEX_CONST_3_LAYERSZ1(layout->slices[level].size0);
-      /* The layers of a cube are where the hardware takes them to be for a
-       * cube: an array has them if they are in units of 4K, at one level.
-       * TODO: the others, in the shader
-       */
-      if (cube && view->vk.layer_count > 1)
-         level_count = 1;
+             A3XX_TEX_CONST_3_LAYERSZ1(
+                view->array.needed
+                   ? dr_a3xx_array_offset(view, view->vk.level_count)
+                   : layout->slices[level].size0);
       break;
    case VK_IMAGE_VIEW_TYPE_CUBE:
       type = A3XX_TEX_CUBE;
@@ -299,6 +326,8 @@ dr_a3xx_CreateImageView(VkDevice _device,
       vk_image_view_create(&dev->vk, pCreateInfo, pAllocator, sizeof(*view));
    if (!view)
       return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   view->array.needed = dr_a3xx_needs_array(view, image);
 
    const VkImageAspectFlags planes = view->vk.aspects &
                                      (VK_IMAGE_ASPECT_PLANE_0_BIT |

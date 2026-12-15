@@ -161,6 +161,12 @@ struct dr_cmd_state {
    /* what the state of the draws was last written for */
    bool indexed;
 
+   /* a3xx: the views whose copies are as their images are since the last
+    * barrier, see dr_a3xx_update_arrays()
+    */
+   const struct dr_image_view *arrays[8];
+   uint32_t array_count;
+
    /* what the dynamic graphics state points to */
    struct vk_vertex_input_state vi;
    struct vk_sample_locations_state sl;

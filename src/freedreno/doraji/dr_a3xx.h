@@ -208,6 +208,12 @@ void dr_a3xx_meta_patch_draw(struct dr_cmd_buffer *cmd, bool indexed,
 void dr_a3xx_meta_copy_queries(struct dr_cmd_buffer *cmd,
                                const struct dr_a3xx_copy_query *args);
 
+void dr_a3xx_meta_copy_array(struct dr_cmd_buffer *cmd,
+                             const struct dr_image_view *view);
+
+/* dr_a3xx_image.c */
+uint32_t dr_a3xx_array_offset(const struct dr_image_view *view, uint32_t level);
+
 /* dr_a3xx_nir.c */
 bool dr_a3xx_nir_lower_global(struct nir_shader *nir);
 bool dr_a3xx_nir_check_ubos(struct nir_shader *nir, uint32_t size_dword);
@@ -225,6 +231,8 @@ bool dr_a3xx_nir_has_shared_atomics(struct nir_shader *nir);
 void dr_a3xx_emit_consts(struct dr_cs *cs, mesa_shader_stage stage,
                          uint32_t vec4, uint32_t dwords,
                          const uint32_t *values);
+bool dr_a3xx_update_arrays(struct dr_cmd_buffer *cmd,
+                           const struct dr_shader *shader);
 void dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd,
                            const struct dr_shader *shader);
 void dr_a3xx_emit_shader_consts(struct dr_cmd_buffer *cmd,

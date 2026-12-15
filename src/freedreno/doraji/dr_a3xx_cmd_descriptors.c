@@ -259,6 +259,70 @@ dr_a3xx_border_color(uint32_t *entry, const struct dr_sampler_desc *samp,
    }
 }
 
+/* The copy of a view, see struct dr_image_view: 0 after a failure */
+static uint64_t
+dr_a3xx_array_iova(struct dr_cmd_buffer *cmd, struct dr_image_view *view)
+{
+   struct dr_device *dev = cmd->cs.dev;
+
+   simple_mtx_lock(&dev->array_mutex);
+   if (!view->array.bo) {
+      const uint64_t size =
+         (uint64_t)dr_a3xx_array_offset(view, view->vk.level_count) *
+         view->vk.layer_count;
+      VkResult result =
+         dr_bo_create(dev, size, "array of a cube", &view->array.bo);
+      if (result == VK_SUCCESS)
+         view->array.iova = view->array.bo->iova;
+      else
+         vk_command_buffer_set_error(&cmd->vk, result);
+   }
+   simple_mtx_unlock(&dev->array_mutex);
+
+   return view->array.iova;
+}
+
+static struct dr_image_view *
+dr_a3xx_array_view(const struct dr_image_desc *desc)
+{
+   return desc ? (struct dr_image_view *)(uintptr_t)desc->base : NULL;
+}
+
+/* A cube has its layers where a cube is read from, which is not where an array
+ * would be: the shaders that read one as an array read a copy of it, written
+ * again before the first of them after a barrier.  True if something was, the
+ * state of the draws being lost.
+ */
+bool
+dr_a3xx_update_arrays(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
+{
+   bool copied = false;
+
+   if (!shader)
+      return false;
+
+   const struct dr_slot_map *map = &shader->slots;
+   for (uint32_t i = 0; i < MIN2(map->count[DR_SLOT_TEX], DR_A3XX_MAX_TEX);
+        i++) {
+      struct dr_image_view *view = dr_a3xx_array_view(
+         dr_slot_desc(dr_cmd_descriptors(cmd, shader->vk.stage),
+                      &map->tex[i]));
+      bool done = false;
+
+      for (uint32_t j = 0; j < cmd->state.array_count; j++)
+         done |= cmd->state.arrays[j] == view;
+      if (!view || done || !dr_a3xx_array_iova(cmd, view))
+         continue;
+
+      dr_a3xx_meta_copy_array(cmd, view);
+      copied = true;
+      if (cmd->state.array_count < ARRAY_SIZE(cmd->state.arrays))
+         cmd->state.arrays[cmd->state.array_count++] = view;
+   }
+
+   return copied;
+}
+
 /* The textures and the samplers of a shader */
 void
 dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
@@ -324,8 +388,14 @@ dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
                      CP_LOAD_STATE_0_NUM_UNIT(num_tex * DR_A3XX_BASETABLE_SZ));
       dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS));
       for (uint32_t i = 0; i < num_tex; i++) {
-         for (uint32_t l = 0; l < DR_A3XX_BASETABLE_SZ; l++)
-            dr_cs_emit(cs, descs[i]->view[DR_A3XX_TEX_CONST_DWORDS + l]);
+         const struct dr_image_view *view = dr_a3xx_array_view(descs[i]);
+
+         for (uint32_t l = 0; l < DR_A3XX_BASETABLE_SZ; l++) {
+            if (view && l < view->vk.level_count)
+               dr_cs_emit(cs, view->array.iova + dr_a3xx_array_offset(view, l));
+            else
+               dr_cs_emit(cs, descs[i]->view[DR_A3XX_TEX_CONST_DWORDS + l]);
+         }
       }
    }
 

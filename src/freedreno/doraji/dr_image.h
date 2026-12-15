@@ -62,6 +62,15 @@ struct dr_image_view {
    /* of each plane it has: those of Y'CbCr, sampled together */
    uint32_t plane_count;
    uint32_t descriptor[DR_MAX_PLANES][DR_VIEW_DESC_DWORDS];
+
+   /* a3xx: the copy the descriptor is of, where the view is an array of a cube
+    * it does not read, see dr_a3xx_update_arrays(); made when first used
+    */
+   struct {
+      bool needed;
+      struct dr_bo *bo;
+      uint64_t iova;
+   } array;
 };
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(dr_image_view, vk.base, VkImageView,

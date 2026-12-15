@@ -80,6 +80,8 @@ dr_a3xx_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
 
    dr_a3xx_emit_flush_all(&cmd->cs);
+   cmd->state.array_count = 0;
+   cmd->state.dirty |= DR_DIRTY_DESCRIPTORS;
 }
 
 /* Written by the CP. data is one dword repeated when fill. */

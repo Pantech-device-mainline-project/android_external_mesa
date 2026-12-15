@@ -201,6 +201,7 @@ dr_a3xx_dispatch(struct dr_cmd_buffer *cmd, const uint32_t base[3],
 
    if (!shader)
       return;
+   dr_a3xx_update_arrays(cmd, shader);
 
    const struct ir3_shader_variant *v = shader->variant;
    const struct ir3_info *info = &v->info;

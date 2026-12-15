@@ -708,6 +708,8 @@ dr_DestroyImageView(VkDevice _device, VkImageView _view,
    if (!view)
       return;
 
+   if (view->array.bo)
+      dr_bo_destroy(dev, view->array.bo);
    vk_image_view_destroy(&dev->vk, pAllocator, &view->vk);
 }
 

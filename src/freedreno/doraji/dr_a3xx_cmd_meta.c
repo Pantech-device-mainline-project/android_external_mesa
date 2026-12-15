@@ -615,6 +615,40 @@ dr_a3xx_copy(struct dr_cmd_buffer *cmd, const struct dr_a3xx_rect *dst,
                          DIV_ROUND_UP(height, DR_A3XX_RECT_WG_HEIGHT), slices);
 }
 
+/* The layers of a cube to where those of an array are */
+void
+dr_a3xx_meta_copy_array(struct dr_cmd_buffer *cmd,
+                        const struct dr_image_view *view)
+{
+   const struct dr_image *image =
+      container_of(view->vk.image, struct dr_image, vk);
+   const struct fdl_layout *layout = &image->layout[0];
+   struct dr_a3xx_meta_save save;
+
+   dr_a3xx_emit_flush_all(&cmd->cs);
+   dr_a3xx_meta_begin(cmd, &save);
+   for (uint32_t i = 0; i < view->vk.level_count; i++) {
+      const uint32_t level = view->vk.base_mip_level + i;
+      const uint32_t pitch = fdl_pitch(layout, level);
+      const struct dr_a3xx_rect dst = {
+         .iova = view->array.iova + dr_a3xx_array_offset(view, i),
+         .pitch = pitch,
+         .slice = dr_a3xx_array_offset(view, view->vk.level_count),
+         .stride = 1,
+      };
+      const struct dr_a3xx_rect src = {
+         .iova = dr_image_iova(image, level, view->vk.base_array_layer),
+         .pitch = pitch,
+         .slice = fdl_layer_stride(layout, level),
+         .stride = 1,
+      };
+      dr_a3xx_copy(cmd, &dst, false, &src, false, 1, pitch,
+                   layout->slices[level].size0 / pitch, view->vk.layer_count);
+   }
+   dr_a3xx_meta_end(cmd, &save);
+   dr_a3xx_emit_flush_all(&cmd->cs);
+}
+
 /* The bytes of the texels an aspect has: the stencil of Z24S8 is the last,
  * which its depth leaves alone
  */

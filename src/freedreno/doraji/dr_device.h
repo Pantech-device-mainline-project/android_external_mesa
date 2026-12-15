@@ -54,6 +54,9 @@ struct dr_device {
     */
    struct dr_bo *global_bo;
 
+   /* a3xx: for dr_image_view::array */
+   simple_mtx_t array_mutex;
+
    /* the fragment shader of the pipelines of none */
    struct dr_shader *empty_fs;
 

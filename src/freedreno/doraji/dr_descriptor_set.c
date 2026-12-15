@@ -462,6 +462,8 @@ dr_write_image(struct dr_image_desc *desc, VkDescriptorType type,
       memset(desc, 0, sizeof(*desc));
       memcpy(desc->view, view->descriptor[0], sizeof(desc->view));
       desc->format = vk_format_to_pipe_format(view->vk.view_format);
+      if (view->array.needed)
+         desc->base = (uintptr_t)view;
    }
 }
 
