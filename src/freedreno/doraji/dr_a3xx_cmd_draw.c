@@ -916,11 +916,11 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
               A3XX_RB_MSAA_CONTROL_SAMPLE_MASK(
                  msaa ? (dyn->ms.sample_mask & 0xf) * 0x1111 :
                  dyn->ms.sample_mask & 1 ? 0xffff : 0));
-   /* with samples, some quads get the x and y of the one before unless the z
-    * is asked for too
+   /* some quads get the x and y of the one before unless the z is asked for
+    * too: with samples, or when the shader reads textures
     */
    uint32_t coord_mask = fs->fragcoord_compmask;
-   if (msaa && coord_mask)
+   if (coord_mask)
       coord_mask |= 0x4;
    dr_cs_reg0(cs, REG_A3XX_RB_RENDER_CONTROL,
               A3XX_RB_RENDER_CONTROL_BIN_WIDTH(pitch) |
