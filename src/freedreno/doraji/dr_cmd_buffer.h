@@ -278,6 +278,10 @@ dr_cmd_descriptors(struct dr_cmd_buffer *cmd, mesa_shader_stage stage)
 
 /* dr_cmd_draw.c */
 void dr_emit_render_targets(struct dr_cmd_buffer *cmd);
+enum pc_di_primtype dr_primtype(VkPrimitiveTopology topology);
+enum adreno_rb_blend_factor dr_blend_factor(VkBlendFactor factor);
+enum a3xx_rop_code dr_rop(VkLogicOp op);
+bool dr_rop_reads_dst(VkLogicOp op);
 
 /* dr_cmd_meta.c */
 void dr_meta_clear_rendering(struct dr_cmd_buffer *cmd,

@@ -929,7 +929,7 @@ dr_emit_vertex_input(struct dr_cmd_buffer *cmd,
    dr_cs_reg(cs, REG_A5XX_VFD_CONTROL_0, A5XX_VFD_CONTROL_0_VTXCNT(j));
 }
 
-static enum pc_di_primtype
+enum pc_di_primtype
 dr_primtype(VkPrimitiveTopology topology)
 {
    switch (topology) {
@@ -1209,7 +1209,7 @@ dr_emit_depth_stencil(struct dr_cmd_buffer *cmd,
              A5XX_GRAS_SU_DEPTH_PLANE_CNTL_Z_MODE(z_mode));
 }
 
-static enum adreno_rb_blend_factor
+enum adreno_rb_blend_factor
 dr_blend_factor(VkBlendFactor factor)
 {
    switch (factor) {
@@ -1238,7 +1238,7 @@ dr_blend_factor(VkBlendFactor factor)
    }
 }
 
-static enum a3xx_rop_code
+enum a3xx_rop_code
 dr_rop(VkLogicOp op)
 {
    switch (op) {
@@ -1263,7 +1263,7 @@ dr_rop(VkLogicOp op)
 }
 
 /* whether the result of the logic op depends on what is there */
-static bool
+bool
 dr_rop_reads_dst(VkLogicOp op)
 {
    return op != VK_LOGIC_OP_CLEAR && op != VK_LOGIC_OP_COPY &&
