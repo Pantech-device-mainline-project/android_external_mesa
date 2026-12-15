@@ -314,6 +314,7 @@ dr_a3xx_update_arrays(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
       if (!view || done || !dr_a3xx_array_iova(cmd, view))
          continue;
 
+      dr_a3xx_render_sysmem(cmd);
       dr_a3xx_meta_copy_array(cmd, view);
       copied = true;
       if (cmd->state.array_count < ARRAY_SIZE(cmd->state.arrays))

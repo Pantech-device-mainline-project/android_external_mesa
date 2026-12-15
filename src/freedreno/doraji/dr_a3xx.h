@@ -211,7 +211,17 @@ void dr_a3xx_get_format_features(enum pipe_format format,
                                  VkFormatFeatureFlags2 *buffer);
 
 /* dr_a3xx_cmd_draw.c */
+#define DR_A3XX_MAX_RTS 4
+enum adreno_rb_depth_format dr_a3xx_depth_format(enum pipe_format format);
+void dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd);
 void dr_a3xx_cmd_set_layer(struct dr_cmd_buffer *cmd, uint32_t layer);
+
+/* dr_a3xx_cmd_gmem.c */
+void dr_a3xx_emit_render_control(struct dr_cmd_buffer *cmd, uint32_t value,
+                                 uint32_t pitch);
+void dr_a3xx_render_begin(struct dr_cmd_buffer *cmd);
+void dr_a3xx_render_sysmem(struct dr_cmd_buffer *cmd);
+void dr_a3xx_render_end(struct dr_cmd_buffer *cmd);
 
 /* dr_a3xx_image.c */
 struct dr_image;

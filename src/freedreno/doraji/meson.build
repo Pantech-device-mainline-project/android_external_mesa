@@ -20,6 +20,7 @@ libdr_files = files(
   'dr_a3xx_cmd_descriptors.c',
   'dr_a3xx_cmd_dispatch.c',
   'dr_a3xx_cmd_draw.c',
+  'dr_a3xx_cmd_gmem.c',
   'dr_a3xx_cmd_meta.c',
   'dr_a3xx_formats.c',
   'dr_a3xx_image.c',

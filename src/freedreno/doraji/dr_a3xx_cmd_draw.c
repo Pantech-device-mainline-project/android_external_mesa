@@ -19,7 +19,6 @@
 #include "dr_device.h"
 #include "dr_image.h"
 
-#define DR_A3XX_MAX_RTS 4
 #define DR_A3XX_MAX_VBS DR_A3XX_MAX_FETCH
 
 /*
@@ -67,7 +66,7 @@ dr_a3xx_emit_draw_init(struct dr_cs *cs)
    dr_a3xx_wfi(cs);
 }
 
-static enum adreno_rb_depth_format
+enum adreno_rb_depth_format
 dr_a3xx_depth_format(enum pipe_format format)
 {
    switch (format) {
@@ -111,7 +110,7 @@ dr_a3xx_window_height(const struct dr_render_state *r)
    return DR_A3XX_MS_WINDOW;
 }
 
-static void
+void
 dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
 {
    const struct dr_render_state *r = &cmd->state.render;
@@ -292,7 +291,11 @@ dr_a3xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
    };
 
    dr_a3xx_emit_draw_init(&cmd->cs);
-   dr_a3xx_emit_render_targets(cmd);
+   dr_a3xx_render_begin(cmd);
+   if (cmd->rp_recording)
+      cmd->state.dirty = DR_DIRTY_ALL;
+   else
+      dr_a3xx_emit_render_targets(cmd);
 
    if (!(info->flags & VK_RENDERING_RESUMING_BIT))
       dr_meta_clear_rendering(cmd, info);
@@ -306,6 +309,7 @@ dr_a3xx_CmdEndRendering2EXT(VkCommandBuffer commandBuffer,
 
    struct dr_render_state *r = &cmd->state.render;
 
+   dr_a3xx_render_end(cmd);
    dr_a3xx_emit_flush_all(&cmd->cs);
    r->active = false;
 
@@ -875,7 +879,7 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
 {
    const struct vk_dynamic_graphics_state *dyn =
       &cmd->vk.dynamic_graphics_state;
-   const struct dr_render_state *r = &cmd->state.render;
+   struct dr_render_state *r = &cmd->state.render;
    const struct dr_image_view *zs = r->depth ? r->depth : r->stencil;
    struct dr_cs *cs = &cmd->cs;
    uint32_t pitch = 0;
@@ -944,6 +948,7 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
                  A3XX_RB_MRT_BLEND_CONTROL_CLAMP_ENABLE);
       }
 
+      r->gmem_reason |= control & A3XX_RB_MRT_CONTROL_READ_DEST_ENABLE;
       dr_cs_reg0(cs, REG_A3XX_RB_MRT_CONTROL(i), control);
       dr_cs_reg0(cs, REG_A3XX_RB_MRT_BLEND_CONTROL(i), blend_control);
    }
@@ -962,8 +967,8 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
    uint32_t coord_mask = fs->fragcoord_compmask;
    if (coord_mask)
       coord_mask |= 0x4;
-   dr_cs_reg0(cs, REG_A3XX_RB_RENDER_CONTROL,
-              A3XX_RB_RENDER_CONTROL_BIN_WIDTH(pitch) |
+   dr_a3xx_emit_render_control(
+              cmd,
               COND(fs->frag_face, A3XX_RB_RENDER_CONTROL_FACENESS) |
               A3XX_RB_RENDER_CONTROL_COORD_MASK(coord_mask) |
               COND(dyn->rs.rasterizer_discard_enable,
@@ -971,7 +976,8 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
               COND(fs->dual_src_blend,
                    A3XX_RB_RENDER_CONTROL_DUAL_COLOR_IN_ENABLE) |
               COND(dyn->ms.alpha_to_coverage_enable,
-                   A3XX_RB_RENDER_CONTROL_ALPHA_TO_COVERAGE));
+                   A3XX_RB_RENDER_CONTROL_ALPHA_TO_COVERAGE),
+              pitch);
 
    const float *bc = dyn->cb.blend_constants;
    dr_cs_pkt0(cs, REG_A3XX_RB_BLEND_RED, 4);
@@ -987,9 +993,10 @@ dr_a3xx_emit_depth_stencil(struct dr_cmd_buffer *cmd,
 {
    const struct vk_dynamic_graphics_state *dyn =
       &cmd->vk.dynamic_graphics_state;
-   const struct dr_render_state *r = &cmd->state.render;
+   struct dr_render_state *r = &cmd->state.render;
    const bool depth = r->depth && dyn->ds.depth.test_enable;
    const bool stencil = r->stencil && dyn->ds.stencil.test_enable;
+   r->gmem_reason |= depth || stencil;
    const struct vk_stencil_test_face_state *faces[2] = {
       &dyn->ds.stencil.front, &dyn->ds.stencil.back,
    };
@@ -1486,6 +1493,7 @@ dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
 {
    uint32_t views = cmd->state.render.view_mask;
 
+   cmd->state.render.draws++;
    do {
       if (views) {
          const uint32_t view = dr_a3xx_next_view(cmd, &views);
@@ -1505,6 +1513,7 @@ dr_a3xx_draw_indirect(struct dr_cmd_buffer *cmd, bool indexed, uint32_t src,
 {
    uint32_t views = cmd->state.render.view_mask;
 
+   dr_a3xx_render_sysmem(cmd);
    do {
       if (views) {
          const uint32_t view = dr_a3xx_next_view(cmd, &views);

@@ -227,6 +227,8 @@ dr_a3xx_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(dr_a3xx_query_pool, pool, queryPool);
 
+   dr_a3xx_render_sysmem(cmd);
+   cmd->state.queries++;
    dr_a3xx_emit_sample_count(&cmd->cs, dr_a3xx_query_iova(pool, query, start));
 }
 
@@ -244,6 +246,7 @@ dr_a3xx_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer,
    const uint32_t views = cmd->state.render.active
                              ? util_bitcount(cmd->state.render.view_mask) : 0;
 
+   cmd->state.queries--;
    dr_a3xx_emit_sample_count(cs, dr_a3xx_query_iova(pool, query, stop));
    dr_a3xx_write_dword(cs, dr_a3xx_query_iova(pool, query, available), 1);
 

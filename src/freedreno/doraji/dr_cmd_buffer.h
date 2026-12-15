@@ -92,6 +92,12 @@ struct dr_render_state {
    /* GMEM: whether a binning pass runs first */
    bool binning;
 
+   /* a3xx: the draws so far, and whether one of them reads what is drawn to
+    * (blended, or tested)
+    */
+   uint32_t draws;
+   bool gmem_reason;
+
    /* The clears of the load ops (dr_cmd_clear.c): those of the colour
     * attachments the resolve engine clears in memory too, left out of the
     * draws; the first clear_ibs of the commands are the draws of the others,
@@ -167,6 +173,9 @@ struct dr_cmd_state {
    const struct dr_image_view *arrays[8];
    uint32_t array_count;
 
+   /* a3xx: the queries going on */
+   uint32_t queries;
+
    /* what the dynamic graphics state points to */
    struct vk_vertex_input_state vi;
    struct vk_sample_locations_state sl;
@@ -219,6 +228,8 @@ struct dr_cmd_buffer {
    bool rp_recording;
    struct dr_cs rp_cs;
    struct util_dynarray rp_ibs;
+   /* a3xx: the dwords of it that depend on where it runs, uint32_t * */
+   struct util_dynarray rp_patches;
 
    /* Of a secondary within a render pass: where in cs it has barriers
     * (struct dr_cs_mark), at which the primary executing it copies back what
