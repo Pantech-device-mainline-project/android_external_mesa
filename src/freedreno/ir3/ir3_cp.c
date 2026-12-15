@@ -434,6 +434,12 @@ reg_cp(struct ir3_cp_ctx *ctx, struct ir3_instruction *instr,
                   return false;
             } else if (src->cat1.dst_type == TYPE_U16 ||
                        src->cat1.dst_type == TYPE_S16) {
+               /* a3xx has no CONSTANT_DEMOTION_ENABLE: it does not read the
+                * low half of the constant
+                */
+               if (ctx->so->compiler->gen == 3)
+                  return false;
+
                /* Since we set CONSTANT_DEMOTION_ENABLE, a float reference of
                 * what was a U16 value read from the constbuf would incorrectly
                 * do 32f->16f conversion, when we want to read a 16f value.
