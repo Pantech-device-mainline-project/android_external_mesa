@@ -267,11 +267,8 @@ dr_a3xx_array_iova(struct dr_cmd_buffer *cmd, struct dr_image_view *view)
 
    simple_mtx_lock(&dev->array_mutex);
    if (!view->array.bo) {
-      const uint64_t size =
-         (uint64_t)dr_a3xx_array_offset(view, view->vk.level_count) *
-         view->vk.layer_count;
-      VkResult result =
-         dr_bo_create(dev, size, "array of a cube", &view->array.bo);
+      VkResult result = dr_bo_create(dev, dr_a3xx_array_size(view),
+                                     "array of a cube", &view->array.bo);
       if (result == VK_SUCCESS)
          view->array.iova = view->array.bo->iova;
       else
@@ -289,9 +286,10 @@ dr_a3xx_array_view(const struct dr_image_desc *desc)
 }
 
 /* A cube has its layers where a cube is read from, which is not where an array
- * would be: the shaders that read one as an array read a copy of it, written
- * again before the first of them after a barrier.  True if something was, the
- * state of the draws being lost.
+ * would be, and one with depth has them where the RB takes them: the shaders
+ * that read it otherwise read a copy of it, written again before the first of
+ * them after a barrier.  True if something was, the state of the draws being
+ * lost.
  */
 bool
 dr_a3xx_update_arrays(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)

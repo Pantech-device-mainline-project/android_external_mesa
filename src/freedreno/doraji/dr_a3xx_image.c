@@ -143,36 +143,85 @@ dr_a3xx_wide_ms_descriptor(const struct dr_image_view *view,
           A3XX_TEX_CONST_3_LAYERSZ1(tile_row);
 }
 
+/* What a face of a cube takes where the hardware reads it: the next one is
+ * right after it
+ */
+static uint32_t
+dr_a3xx_face_size(const struct fdl_layout *layout, uint32_t level)
+{
+   return fdl_pitch(layout, level) *
+          align(util_format_get_nblocksy(layout->format,
+                                         u_minify(layout->height0, level)),
+                layout->tile_mode ? 4 : 1);
+}
+
 /* Whether a view is of layers that are not where the hardware takes those of
  * an array to be: those of a cube, unless they are in units of 4K and of one
- * level
+ * level.  Or those of a cube with depth, which are in units of 4K for the RB.
  */
 static bool
 dr_a3xx_needs_array(const struct dr_image_view *view,
                     const struct dr_image *image)
 {
+   const struct fdl_layout *layout = &image->layout[0];
+
+   if (view->vk.view_type == VK_IMAGE_VIEW_TYPE_CUBE) {
+      for (uint32_t i = 0; i < view->vk.level_count; i++) {
+         const uint32_t level = view->vk.base_mip_level + i;
+         if (layout->slices[level].size0 != dr_a3xx_face_size(layout, level))
+            return true;
+      }
+      return false;
+   }
+
    return (image->vk.create_flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) &&
           (view->vk.view_type == VK_IMAGE_VIEW_TYPE_1D_ARRAY ||
            view->vk.view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY) &&
           view->vk.layer_count > 1 &&
           (view->vk.level_count > 1 ||
-           image->layout[0].slices[view->vk.base_mip_level].size0 % 4096);
+           layout->slices[view->vk.base_mip_level].size0 % 4096);
 }
 
-/* Where a level is in a layer of the copy of such a view: one after the other,
- * all the layers being of the same size
+/* Where a level is in the copy of such a view, and how far its layers are from
+ * each other.  Of an array: the levels of a layer one after the other, all the
+ * layers being of the same size.  Of a cube: its faces, level after level.
  */
 uint32_t
 dr_a3xx_array_offset(const struct dr_image_view *view, uint32_t level)
 {
    const struct dr_image *image =
       container_of(view->vk.image, struct dr_image, vk);
+   const struct fdl_layout *layout = &image->layout[0];
+   const bool cube = view->vk.view_type == VK_IMAGE_VIEW_TYPE_CUBE;
    uint32_t offset = 0;
 
-   for (uint32_t i = 0; i < level; i++)
-      offset += image->layout[0].slices[view->vk.base_mip_level + i].size0;
+   for (uint32_t i = 0; i < level; i++) {
+      const uint32_t l = view->vk.base_mip_level + i;
+      offset += cube ? dr_a3xx_face_size(layout, l) * view->vk.layer_count
+                     : layout->slices[l].size0;
+   }
 
-   return level == view->vk.level_count ? align(offset, 4096) : offset;
+   return offset;
+}
+
+uint32_t
+dr_a3xx_array_slice(const struct dr_image_view *view, uint32_t level)
+{
+   const struct dr_image *image =
+      container_of(view->vk.image, struct dr_image, vk);
+
+   if (view->vk.view_type == VK_IMAGE_VIEW_TYPE_CUBE)
+      return dr_a3xx_face_size(&image->layout[0],
+                               view->vk.base_mip_level + level);
+   return align(dr_a3xx_array_offset(view, view->vk.level_count), 4096);
+}
+
+uint32_t
+dr_a3xx_array_size(const struct dr_image_view *view)
+{
+   if (view->vk.view_type == VK_IMAGE_VIEW_TYPE_CUBE)
+      return dr_a3xx_array_offset(view, view->vk.level_count);
+   return dr_a3xx_array_slice(view, 0) * view->vk.layer_count;
 }
 
 static void
@@ -238,7 +287,7 @@ dr_a3xx_view_descriptor(const struct dr_image_view *view,
       d[3] = A3XX_TEX_CONST_3_DEPTH(view->vk.layer_count - 1) |
              A3XX_TEX_CONST_3_LAYERSZ1(
                 view->array.needed
-                   ? dr_a3xx_array_offset(view, view->vk.level_count)
+                   ? dr_a3xx_array_slice(view, 0)
                    : layout->slices[level].size0);
       break;
    case VK_IMAGE_VIEW_TYPE_CUBE:

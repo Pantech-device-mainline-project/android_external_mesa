@@ -781,7 +781,7 @@ dr_a3xx_meta_copy_array(struct dr_cmd_buffer *cmd,
       const struct dr_a3xx_rect dst = {
          .iova = view->array.iova + dr_a3xx_array_offset(view, i),
          .pitch = pitch,
-         .slice = dr_a3xx_array_offset(view, view->vk.level_count),
+         .slice = dr_a3xx_array_slice(view, i),
          .stride = 1,
       };
       const struct dr_a3xx_rect src = {
@@ -791,7 +791,8 @@ dr_a3xx_meta_copy_array(struct dr_cmd_buffer *cmd,
          .stride = 1,
       };
       dr_a3xx_copy(cmd, &dst, false, &src, false, 1, pitch,
-                   layout->slices[level].size0 / pitch, view->vk.layer_count);
+                   MIN2(dst.slice, layout->slices[level].size0) / pitch,
+                   view->vk.layer_count);
    }
    dr_a3xx_meta_end(cmd, &save);
    dr_a3xx_emit_flush_all(&cmd->cs);

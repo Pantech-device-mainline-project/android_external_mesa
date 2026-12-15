@@ -249,6 +249,8 @@ void dr_a3xx_meta_copy_array(struct dr_cmd_buffer *cmd,
 
 /* dr_a3xx_image.c */
 uint32_t dr_a3xx_array_offset(const struct dr_image_view *view, uint32_t level);
+uint32_t dr_a3xx_array_slice(const struct dr_image_view *view, uint32_t level);
+uint32_t dr_a3xx_array_size(const struct dr_image_view *view);
 
 /* dr_a3xx_nir.c */
 bool dr_a3xx_nir_lower_global(struct nir_shader *nir);
