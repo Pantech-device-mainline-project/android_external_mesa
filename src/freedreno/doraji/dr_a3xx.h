@@ -280,6 +280,22 @@ bool dr_a3xx_nir_per_sample(struct nir_shader *nir);
 void dr_a3xx_nir_write_clip(struct nir_shader *nir, uint32_t clips,
                             uint32_t culls);
 void dr_a3xx_nir_clip(struct nir_shader *nir, uint32_t clips, uint32_t culls);
+
+/* What the depth is made of where it is clamped: that of the viewport, then of
+ * the depth bias
+ */
+enum {
+   DR_A3XX_CLAMP_SCALE,
+   DR_A3XX_CLAMP_OFFSET,
+   DR_A3XX_CLAMP_MIN,
+   DR_A3XX_CLAMP_MAX,
+   DR_A3XX_CLAMP_BIAS,
+   DR_A3XX_CLAMP_SLOPE,
+   DR_A3XX_CLAMP_DW,
+};
+
+void dr_a3xx_nir_write_z(struct nir_shader *nir);
+void dr_a3xx_nir_clamp_depth(struct nir_shader *nir, uint32_t dword);
 bool dr_a3xx_nir_lower_tex_buf(struct nir_shader *nir);
 bool dr_a3xx_nir_has_shared_atomics(struct nir_shader *nir);
 

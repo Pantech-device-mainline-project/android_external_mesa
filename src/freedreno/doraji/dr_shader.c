@@ -162,6 +162,7 @@ struct dr_compile_state {
     * there is a fragment shader with it
     */
    uint8_t clip_count, cull_count;
+   bool depth_clamp;
    bool has_fs;
 };
 
@@ -172,6 +173,7 @@ dr_compile_state(const struct vk_graphics_pipeline_state *state)
       .multiview = state && state->mv && state->mv->view_mask,
       .sample_shading = state && state->ms && state->ms->sample_shading_enable,
       .msaa = state && state->ms && state->ms->rasterization_samples != 1,
+      .depth_clamp = state && state->rs && state->rs->depth_clamp_enable,
    };
 }
 
@@ -441,7 +443,9 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
                   const VkAllocationCallbacks *alloc,
                   struct vk_shader **shader_out);
 
-/* The fragment shader of a pipeline that has none, for the clip distances */
+/* The fragment shader of a pipeline that has none, for the clip distances and
+ * the depth
+ */
 static VkResult
 dr_a3xx_compile_clip_fs(struct dr_device *dev, struct dr_shader *vs,
                         const struct dr_compile_state *cstate,
@@ -506,6 +510,10 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
       dr_a3xx_nir_write_clip(nir, cstate->clip_count, cstate->cull_count);
    else if (clips && info->stage == MESA_SHADER_FRAGMENT)
       dr_a3xx_nir_clip(nir, cstate->clip_count, cstate->cull_count);
+   const bool clamp = a3xx && cstate->depth_clamp;
+   if (clamp && info->stage == MESA_SHADER_VERTEX)
+      dr_a3xx_nir_write_z(nir);
+   shader->clamps_depth = clamp && info->stage == MESA_SHADER_FRAGMENT;
 
    /* sampleShadingEnable: the inputs at the samples, which have the shader
     * run for each
@@ -567,10 +575,12 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
       a3xx && info->stage == MESA_SHADER_FRAGMENT && cstate->msaa;
    shader->ms_sample =
       shader->ms_window &&
-      (cstate->sample_shading || dr_a3xx_nir_per_sample(nir));
+      (cstate->sample_shading || shader->clamps_depth ||
+       dr_a3xx_nir_per_sample(nir));
    shader->ms_sizes = a3xx && dr_a3xx_nir_has_tex_ms(nir);
    const uint32_t ms_draw_dw =
-      (shader->ms_window ? 2 : 0) + (shader->ms_sample ? 3 : 0);
+      (shader->ms_window ? 2 : 0) + (shader->ms_sample ? 3 : 0) +
+      (shader->clamps_depth ? DR_A3XX_CLAMP_DW : 0);
    const uint32_t ms_dw =
       ms_draw_dw +
       (shader->ms_sizes ? shader->slots.count[DR_SLOT_TEX] : 0);
@@ -639,6 +649,13 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
       NIR_PASS(_, nir, nir_lower_compute_system_values, &cs_options);
 
       shader->shared_atomics = a3xx && dr_a3xx_nir_has_shared_atomics(nir);
+   }
+
+   if (shader->clamps_depth) {
+      dr_a3xx_nir_clamp_depth(
+         nir, const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
+                       .offset_vec4 * 4 + storage_dw + ms_draw_dw -
+                 DR_A3XX_CLAMP_DW);
    }
 
    ir3_nir_lower_io_vars_to_temporaries(nir);
@@ -710,7 +727,8 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    if (result != VK_SUCCESS)
       goto fail;
 
-   if (clips && info->stage == MESA_SHADER_VERTEX && !cstate->has_fs) {
+   if ((clips || clamp) && info->stage == MESA_SHADER_VERTEX &&
+       !cstate->has_fs) {
       result = dr_a3xx_compile_clip_fs(dev, shader, cstate, alloc);
       if (result != VK_SUCCESS)
          goto fail;
@@ -784,6 +802,7 @@ dr_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
    blob_write_uint8(blob, shader->shared_atomics);
    blob_write_uint8(blob, shader->ms_window);
    blob_write_uint8(blob, shader->ms_sample);
+   blob_write_uint8(blob, shader->clamps_depth);
    blob_write_uint8(blob, shader->ms_sizes);
    dr_variant_write(blob, shader->variant);
    blob_write_uint8(blob, shader->clip_fs != NULL);
@@ -816,6 +835,7 @@ dr_shader_deserialize(struct vk_device *vk_dev, struct blob_reader *blob,
    shader->shared_atomics = blob_read_uint8(blob);
    shader->ms_window = blob_read_uint8(blob);
    shader->ms_sample = blob_read_uint8(blob);
+   shader->clamps_depth = blob_read_uint8(blob);
    shader->ms_sizes = blob_read_uint8(blob);
    if (!blob->overrun)
       shader->variant = dr_variant_read(blob, dev->pdev->compiler);

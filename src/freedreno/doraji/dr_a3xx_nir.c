@@ -1160,6 +1160,89 @@ dr_a3xx_nir_clip(nir_shader *nir, uint32_t clips, uint32_t culls)
    nir_progress(true, impl, nir_metadata_control_flow);
 }
 
+/* Without clipping a3xx clamps the depth of the vertices, so that of the pixels
+ * between them is not that of the primitive: the fragment shader has it from a
+ * varying of the driver, the z of the position.
+ */
+#define DR_A3XX_VARYING_SLOT_Z VARYING_SLOT_VAR28
+
+void
+dr_a3xx_nir_write_z(nir_shader *nir)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_builder b = nir_builder_at(nir_after_impl(impl));
+   nir_variable *pos = nir_find_variable_with_location(
+      nir, nir_var_shader_out, VARYING_SLOT_POS);
+   nir_variable *z = nir_variable_create(nir, nir_var_shader_out,
+                                         glsl_float_type(), "dr_z");
+
+   z->data.location = DR_A3XX_VARYING_SLOT_Z;
+   nir_store_var(&b, z, nir_channel(&b, nir_load_var(&b, pos), 2), 0x1);
+   nir_progress(true, impl, nir_metadata_control_flow);
+}
+
+static bool
+lower_frag_coord_z(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   nir_def *const *z = data;
+
+   if (intr->intrinsic != nir_intrinsic_load_frag_coord ||
+       &intr->instr == nir_def_instr(z[1]))
+      return false;
+
+   b->cursor = nir_after_instr(&intr->instr);
+   nir_def_rewrite_uses_after(
+      &intr->def, nir_vector_insert_imm(b, &intr->def, z[0], 2));
+   return true;
+}
+
+/* dword: where in the constants enum dr_a3xx_clamp is */
+void
+dr_a3xx_nir_clamp_depth(nir_shader *nir, uint32_t dword)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_builder b = nir_builder_at(nir_before_impl(impl));
+   nir_variable *var = nir_variable_create(nir, nir_var_shader_in,
+                                           glsl_float_type(), "dr_z");
+   nir_def *clamp[DR_A3XX_CLAMP_DW];
+
+   var->data.location = DR_A3XX_VARYING_SLOT_Z;
+   var->data.interpolation = INTERP_MODE_SMOOTH;
+   /* that of the sample, if it is run for each */
+   var->data.sample = true;
+
+   for (uint32_t i = 0; i < DR_A3XX_CLAMP_DW; i++)
+      clamp[i] = nir_load_const_ir3(&b, 1, 32, nir_imm_int(&b, 0),
+                                    .base = dword + i);
+
+   nir_def *coord = nir_load_frag_coord(&b);
+   nir_def *z = nir_fmul(&b, nir_load_var(&b, var), nir_channel(&b, coord, 3));
+   z = nir_fadd(&b, nir_fmul(&b, z, clamp[DR_A3XX_CLAMP_SCALE]),
+                clamp[DR_A3XX_CLAMP_OFFSET]);
+   nir_def *slope = nir_fmax(&b, nir_fabs(&b, nir_ddx(&b, z)),
+                             nir_fabs(&b, nir_ddy(&b, z)));
+   z = nir_fadd(&b, z, nir_fadd(&b, clamp[DR_A3XX_CLAMP_BIAS],
+                                nir_fmul(&b, slope,
+                                         clamp[DR_A3XX_CLAMP_SLOPE])));
+   z = nir_fmin(&b, nir_fmax(&b, z, clamp[DR_A3XX_CLAMP_MIN]),
+                clamp[DR_A3XX_CLAMP_MAX]);
+
+   if (!nir_find_variable_with_location(nir, nir_var_shader_out,
+                                        FRAG_RESULT_DEPTH) &&
+       !nir->info.fs.early_fragment_tests) {
+      nir_variable *depth = nir_variable_create(
+         nir, nir_var_shader_out, glsl_float_type(), "dr_depth");
+      depth->data.location = FRAG_RESULT_DEPTH;
+      b.cursor = nir_after_impl(impl);
+      nir_store_var(&b, depth, z, 0x1);
+   }
+   nir_progress(true, impl, nir_metadata_control_flow);
+
+   nir_def *of[2] = { z, coord };
+   nir_shader_intrinsics_pass(nir, lower_frag_coord_z,
+                              nir_metadata_control_flow, of);
+}
+
 bool
 dr_a3xx_nir_has_shared_atomics(nir_shader *nir)
 {

@@ -134,11 +134,13 @@ struct dr_shader {
    bool ms_window;
    /* one the draws are repeated for each sample for: which one is too */
    bool ms_sample;
+   /* one that has the depth clamped: enum dr_a3xx_clamp is too */
+   bool clamps_depth;
    /* a shader of a3xx that reads samples: the sizes of its textures are too */
    bool ms_sizes;
 
-   /* a vertex shader of a3xx with clip distances and no fragment shader: the
-    * one that clips
+   /* a vertex shader of a3xx with clip distances or the depth clamped and no
+    * fragment shader: the one that does it
     */
    struct dr_shader *clip_fs;
 

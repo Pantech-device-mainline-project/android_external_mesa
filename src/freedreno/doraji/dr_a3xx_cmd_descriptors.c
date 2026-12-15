@@ -158,7 +158,8 @@ dr_a3xx_emit_buffers(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
    const uint32_t ssbos = shader->slots.count[DR_SLOT_SSBO];
    const uint32_t images = shader->slots.count[DR_SLOT_IMAGE];
    uint32_t table[align(DR_MAX_SSBOS * DR_A3XX_SSBO_DW +
-                        DR_MAX_IMAGES * DR_A3XX_IMAGE_DW + 5 + DR_A3XX_MAX_TEX +
+                        DR_MAX_IMAGES * DR_A3XX_IMAGE_DW + 5 + DR_A3XX_CLAMP_DW +
+                        DR_A3XX_MAX_TEX +
                         DR_MAX_UBOS, 4)];
 
    if (!alloc->size_vec4)
@@ -189,6 +190,24 @@ dr_a3xx_emit_buffers(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
       *next++ = cmd->state.render.sample;
       *next++ = fui(offset[0]);
       *next++ = fui(offset[1]);
+   }
+   if (shader->clamps_depth) {
+      const struct vk_dynamic_graphics_state *dyn =
+         &cmd->vk.dynamic_graphics_state;
+      const VkViewport *vp = &dyn->vp.viewports[0];
+      const bool bias = dyn->rs.depth_bias.enable;
+      const bool d16 = cmd->state.render.depth_format == VK_FORMAT_D16_UNORM;
+
+      next[DR_A3XX_CLAMP_SCALE] = fui(vp->maxDepth - vp->minDepth);
+      next[DR_A3XX_CLAMP_OFFSET] = fui(vp->minDepth);
+      next[DR_A3XX_CLAMP_MIN] = fui(MIN2(vp->minDepth, vp->maxDepth));
+      next[DR_A3XX_CLAMP_MAX] = fui(MAX2(vp->minDepth, vp->maxDepth));
+      next[DR_A3XX_CLAMP_BIAS] =
+         fui(bias ? dyn->rs.depth_bias.constant_factor /
+                       (d16 ? 65536.0f : 16777216.0f) : 0.0f);
+      next[DR_A3XX_CLAMP_SLOPE] =
+         fui(bias ? dyn->rs.depth_bias.slope_factor : 0.0f);
+      next += DR_A3XX_CLAMP_DW;
    }
    if (shader->ms_sizes) {
       const uint32_t count = shader->slots.count[DR_SLOT_TEX];
