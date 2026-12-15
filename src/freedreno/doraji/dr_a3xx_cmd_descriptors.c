@@ -4,14 +4,20 @@
  */
 
 /* The constants of the shaders of a3xx, where the addresses of the buffers
- * are too
+ * are too, and their textures
  */
 
 #include "dr_a3xx.h"
 
+#include "util/format/u_format.h"
+#include "util/half_float.h"
+
 #include "dr_bo.h"
 #include "dr_buffer.h"
+#include "dr_descriptor_set.h"
 #include "dr_device.h"
+
+#define DR_A3XX_BCOLOR_DWORDS 16
 
 static enum adreno_state_block
 dr_a3xx_sb(mesa_shader_stage stage)
@@ -197,6 +203,128 @@ dr_a3xx_emit_shader_consts(struct dr_cmd_buffer *cmd,
          MIN2(DIV_ROUND_UP(shader->push_dwords, 4),
               sizeof(cmd->state.push_constants) / 16),
          (const uint32_t *)cmd->state.push_constants);
+   }
+}
+
+/* The border colour of a sampler: as halves, then as dwords, the integers
+ * after the floats, in the channels the texture has
+ */
+static void
+dr_a3xx_border_color(uint32_t *entry, const struct dr_sampler_desc *samp,
+                     enum pipe_format format)
+{
+   const struct util_format_description *desc = util_format_description(format);
+   uint16_t *half = (uint16_t *)entry;
+
+   for (uint32_t c = 0; c < 4; c++) {
+      uint32_t native = c;
+
+      if (format != PIPE_FORMAT_NONE && !util_format_is_depth_or_stencil(format))
+         native = desc->swizzle[c];
+      if (native > PIPE_SWIZZLE_W)
+         continue;
+
+      if (samp->bcolor_int) {
+         entry[12 + native] = samp->bcolor_value.uint32[c];
+         half[8 + native] = samp->bcolor_value.uint32[c];
+      } else {
+         entry[8 + native] = fui(samp->bcolor_value.float32[c]);
+         half[native] = _mesa_float_to_half(samp->bcolor_value.float32[c]);
+      }
+   }
+}
+
+/* The textures and the samplers of a shader */
+void
+dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
+{
+   const struct dr_slot_map *map = &shader->slots;
+   const struct dr_descriptor_state *ds =
+      dr_cmd_descriptors(cmd, shader->vk.stage);
+   const bool vs = shader->vk.stage == MESA_SHADER_VERTEX;
+   const uint32_t off = vs ? 0 : DR_A3XX_FS_TEX_OFF;
+   const enum adreno_state_block sb = vs ? SB_VERT_TEX : SB_FRAG_TEX;
+   const uint32_t num_samp = MIN2(map->count[DR_SLOT_SAMP], DR_A3XX_MAX_TEX);
+   const uint32_t num_tex = MIN2(map->count[DR_SLOT_TEX], DR_A3XX_MAX_TEX);
+   static const struct dr_image_desc no_image;
+   static const struct dr_sampler_desc no_sampler;
+   struct dr_cs *cs = &cmd->cs;
+   bool border = false;
+
+   if (num_samp) {
+      dr_cs_pkt3(cs, CP_LOAD_STATE, 2 + num_samp * 2);
+      dr_cs_emit(cs, CP_LOAD_STATE_0_DST_OFF(off) |
+                     CP_LOAD_STATE_0_STATE_SRC(SS_DIRECT) |
+                     CP_LOAD_STATE_0_STATE_BLOCK(sb) |
+                     CP_LOAD_STATE_0_NUM_UNIT(num_samp));
+      dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_SHADER));
+      for (uint32_t i = 0; i < num_samp; i++) {
+         const struct dr_sampler_desc *desc = dr_slot_desc(ds, &map->samp[i]);
+         if (!desc)
+            desc = &no_sampler;
+         dr_cs_emit(cs, desc->samp[0]);
+         dr_cs_emit(cs, desc->samp[1]);
+         border |= desc->bcolor_formatless;
+      }
+   }
+
+   if (num_tex) {
+      const struct dr_image_desc *descs[DR_A3XX_MAX_TEX];
+
+      for (uint32_t i = 0; i < num_tex; i++) {
+         descs[i] = dr_slot_desc(ds, &map->tex[i]);
+         if (!descs[i])
+            descs[i] = &no_image;
+      }
+
+      dr_cs_pkt3(cs, CP_LOAD_STATE, 2 + num_tex * DR_A3XX_TEX_CONST_DWORDS);
+      dr_cs_emit(cs, CP_LOAD_STATE_0_DST_OFF(off) |
+                     CP_LOAD_STATE_0_STATE_SRC(SS_DIRECT) |
+                     CP_LOAD_STATE_0_STATE_BLOCK(sb) |
+                     CP_LOAD_STATE_0_NUM_UNIT(num_tex));
+      dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS));
+      for (uint32_t i = 0; i < num_tex; i++) {
+         dr_cs_emit(cs, descs[i]->view[0]);
+         dr_cs_emit(cs, descs[i]->view[1]);
+         dr_cs_emit(cs, descs[i]->view[2] |
+                        A3XX_TEX_CONST_2_INDX(DR_A3XX_BASETABLE_SZ * i));
+         dr_cs_emit(cs, descs[i]->view[3]);
+      }
+
+      dr_cs_pkt3(cs, CP_LOAD_STATE, 2 + num_tex * DR_A3XX_BASETABLE_SZ);
+      dr_cs_emit(cs, CP_LOAD_STATE_0_DST_OFF(DR_A3XX_BASETABLE_SZ * off) |
+                     CP_LOAD_STATE_0_STATE_SRC(SS_DIRECT) |
+                     CP_LOAD_STATE_0_STATE_BLOCK(vs ? SB_VERT_MIPADDR
+                                                    : SB_FRAG_MIPADDR) |
+                     CP_LOAD_STATE_0_NUM_UNIT(num_tex * DR_A3XX_BASETABLE_SZ));
+      dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS));
+      for (uint32_t i = 0; i < num_tex; i++) {
+         for (uint32_t l = 0; l < DR_A3XX_BASETABLE_SZ; l++)
+            dr_cs_emit(cs, descs[i]->view[DR_A3XX_TEX_CONST_DWORDS + l]);
+      }
+   }
+
+   if (border) {
+      uint32_t entries[DR_A3XX_MAX_TEX * 2][DR_A3XX_BCOLOR_DWORDS] = { 0 };
+      uint64_t iova;
+
+      for (uint32_t i = 0; i < num_samp; i++) {
+         const struct dr_sampler_desc *desc = dr_slot_desc(ds, &map->samp[i]);
+         const uint32_t t = map->samp_tex[i];
+         const struct dr_image_desc *img =
+            t < num_tex ? dr_slot_desc(ds, &map->tex[t]) : NULL;
+
+         if (desc && desc->bcolor_formatless)
+            dr_a3xx_border_color(entries[off + i], desc,
+                                 img ? img->format : PIPE_FORMAT_NONE);
+      }
+
+      void *map_ptr = dr_cmd_alloc(cmd, sizeof(entries), 64, &iova);
+      if (!map_ptr)
+         return;
+      memcpy(map_ptr, entries, sizeof(entries));
+      dr_cs_reg0(cs, vs ? REG_A3XX_TPL1_TP_VS_BORDER_COLOR_BASE_ADDR
+                        : REG_A3XX_TPL1_TP_FS_BORDER_COLOR_BASE_ADDR, iova);
    }
 }
 

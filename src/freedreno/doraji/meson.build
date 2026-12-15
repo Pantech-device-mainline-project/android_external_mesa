@@ -22,6 +22,7 @@ libdr_files = files(
   'dr_a3xx_cmd_draw.c',
   'dr_a3xx_cmd_meta.c',
   'dr_a3xx_formats.c',
+  'dr_a3xx_image.c',
   'dr_a3xx_nir.c',
   'dr_blit.c',
   'dr_bo.c',

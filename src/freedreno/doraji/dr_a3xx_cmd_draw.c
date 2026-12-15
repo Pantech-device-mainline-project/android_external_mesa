@@ -6,7 +6,7 @@
 /* The draws of a3xx, to system memory: the state as gallium has it
  * (fd3_emit.c, fd3_program.c, fd3_gmem.c)
  *
- * TODO: depth and stencil, textures, GMEM, queries, secondaries, multiview
+ * TODO: depth and stencil, GMEM, queries, secondaries, multiview
  */
 
 #include "dr_a3xx.h"
@@ -21,10 +21,6 @@
 
 #define DR_A3XX_MAX_RTS 4
 #define DR_A3XX_MAX_VBS 16
-
-/* where the textures of the stages begin in the tables of the TP */
-#define DR_A3XX_FS_TEX_OFF 16
-#define DR_A3XX_BASETABLE_SZ 14
 
 /*
  * The render pass
@@ -47,11 +43,7 @@ dr_a3xx_emit_draw_init(struct dr_cs *cs)
    dr_cs_reg0(cs, REG_A3XX_GRAS_CL_GB_CLIP_ADJ, 0);
    dr_cs_reg0(cs, REG_A3XX_GRAS_TSE_DEBUG_ECO, 1);
    dr_cs_reg0(cs, REG_A3XX_TPL1_TP_VS_TEX_OFFSET, 0);
-   dr_cs_reg0(cs, REG_A3XX_TPL1_TP_FS_TEX_OFFSET,
-              A3XX_TPL1_TP_FS_TEX_OFFSET_SAMPLEROFFSET(DR_A3XX_FS_TEX_OFF) |
-              A3XX_TPL1_TP_FS_TEX_OFFSET_MEMOBJOFFSET(DR_A3XX_FS_TEX_OFF) |
-              A3XX_TPL1_TP_FS_TEX_OFFSET_BASETABLEPTR(DR_A3XX_BASETABLE_SZ *
-                                                      DR_A3XX_FS_TEX_OFF));
+   dr_a3xx_emit_fs_tex_offset(cs);
    dr_cs_pkt0(cs, REG_A3XX_VPC_VARY_CYLWRAP_ENABLE_0, 2);
    dr_cs_emit(cs, 0);
    dr_cs_emit(cs, 0);
@@ -140,6 +132,15 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
    dr_cs_emit(cs, 0);
 
    cmd->state.dirty = DR_DIRTY_ALL;
+}
+
+/* The draws after it to a layer of the targets */
+void
+dr_a3xx_cmd_set_layer(struct dr_cmd_buffer *cmd, uint32_t layer)
+{
+   dr_a3xx_emit_flush_all(&cmd->cs);
+   cmd->state.render.view = layer;
+   dr_a3xx_emit_render_targets(cmd);
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -796,6 +797,8 @@ dr_a3xx_draw_state(struct dr_cmd_buffer *cmd, bool indexed)
    dr_cs_emit(cs, HLSQ_FLUSH);
    dr_a3xx_emit_shader_consts(cmd, vs.shader);
    dr_a3xx_emit_shader_consts(cmd, fs.shader);
+   dr_a3xx_emit_textures(cmd, vs.shader);
+   dr_a3xx_emit_textures(cmd, fs.shader);
 
    dr_a3xx_emit_vertex_input(cmd, vs.shader);
 

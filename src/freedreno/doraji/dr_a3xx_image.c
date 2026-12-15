@@ -1,0 +1,298 @@
+/*
+ * Copyright © 2026 hiru
+ * SPDX-License-Identifier: MIT
+ */
+
+/* The images of a3xx, their views and samplers: as gallium has them
+ * (fd3_resource.c, fd3_texture.c), all of them linear
+ *
+ * TODO: TILE_4X4
+ */
+
+#include "dr_a3xx.h"
+
+#include "util/format/u_format.h"
+#include "vk_format.h"
+
+#include "dr_buffer.h"
+#include "dr_descriptor_set.h"
+#include "dr_device.h"
+#include "dr_image.h"
+#include "dr_sampler.h"
+
+/* The slices of a level one after the other, the levels after them */
+void
+dr_a3xx_image_plane_layout(struct dr_image *image, uint32_t plane,
+                           enum pipe_format format)
+{
+   const struct vk_image *vk = &image->vk;
+   struct fdl_layout *layout = &image->layout[plane];
+   const bool is_3d = vk->image_type == VK_IMAGE_TYPE_3D;
+   const bool cube = vk->create_flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+   /* the layers of an array are in units of it, those of a cube not */
+   const uint32_t alignment =
+      is_3d || (vk->array_layers > 1 && !cube) ? 4096 : 1;
+
+   *layout = (struct fdl_layout) {
+      .width0 = vk_format_get_plane_width(vk->format, plane, vk->extent.width),
+      .height0 =
+         vk_format_get_plane_height(vk->format, plane, vk->extent.height),
+      .depth0 = vk->extent.depth,
+      .mip_levels = vk->mip_levels,
+      .nr_samples = vk->samples,
+      .tile_mode = LINEAR,
+      .cpp = util_format_get_blocksize(format) * vk->samples,
+      .format = format,
+      .base_align = 4096,
+   };
+   layout->cpp_shift = ffs(layout->cpp) - 1;
+
+   /* 32 texels */
+   fdl_set_pitchalign(layout, fdl_cpp_shift(layout) + 5);
+   if (image->row_pitch)
+      layout->pitch0 = image->row_pitch;
+
+   for (uint32_t level = 0; level < layout->mip_levels; level++) {
+      const uint32_t rows =
+         util_format_get_nblocksy(format, u_minify(layout->height0, level));
+      const uint32_t size = align(rows * fdl_pitch(layout, level), alignment);
+      struct fdl_slice *slice = &layout->slices[level];
+
+      /* The layers of an array are of one size at all the levels. The slices
+       * of 3D stop shrinking where the sizer of the hardware goes wrong.
+       */
+      slice->offset = layout->size;
+      if (level == 0 || alignment == 1 ||
+          (is_3d && (level == 1 || slice[-1].size0 > 0xf000)))
+         slice->size0 = size;
+      else
+         slice->size0 = slice[-1].size0;
+
+      layout->size += (uint64_t)slice->size0 *
+                      u_minify(layout->depth0, level) * vk->array_layers;
+   }
+}
+
+static void
+dr_a3xx_view_descriptor(const struct dr_image_view *view,
+                        const struct dr_image *image, uint32_t plane,
+                        enum pipe_format format, uint32_t *d)
+{
+   const struct fdl_layout *layout = &image->layout[plane];
+   const uint32_t level = view->vk.base_mip_level;
+   const bool zs = util_format_is_depth_or_stencil(format);
+   const bool cube =
+      image->vk.create_flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+   uint32_t level_count = view->vk.level_count;
+   enum a3xx_tex_type type = A3XX_TEX_2D;
+
+   uint32_t width = u_minify(layout->width0, level);
+   uint32_t height = u_minify(layout->height0, level);
+   /* the blocks as the texels of a view of another format */
+   if (!util_format_is_compressed(format)) {
+      width = util_format_get_nblocksx(layout->format, width);
+      height = util_format_get_nblocksy(layout->format, height);
+   }
+
+   unsigned char swiz[4];
+   vk_component_mapping_to_pipe_swizzle(view->vk.swizzle, swiz);
+   if (zs) {
+      /* (value, 0, 0, 1) */
+      for (uint32_t c = 0; c < 4; c++) {
+         if (swiz[c] == PIPE_SWIZZLE_W)
+            swiz[c] = PIPE_SWIZZLE_1;
+         else if (swiz[c] == PIPE_SWIZZLE_Y || swiz[c] == PIPE_SWIZZLE_Z)
+            swiz[c] = PIPE_SWIZZLE_0;
+      }
+   }
+
+   memset(d, 0, DR_VIEW_DESC_DWORDS * sizeof(*d));
+
+   switch (view->vk.view_type) {
+   case VK_IMAGE_VIEW_TYPE_1D:
+      type = A3XX_TEX_1D;
+      break;
+   case VK_IMAGE_VIEW_TYPE_1D_ARRAY:
+      type = A3XX_TEX_1D;
+      FALLTHROUGH;
+   case VK_IMAGE_VIEW_TYPE_2D_ARRAY:
+      d[3] = A3XX_TEX_CONST_3_DEPTH(view->vk.layer_count - 1) |
+             A3XX_TEX_CONST_3_LAYERSZ1(layout->slices[level].size0);
+      /* The layers of a cube are where the hardware takes them to be for a
+       * cube: an array has them if they are in units of 4K, at one level.
+       * TODO: the others, in the shader
+       */
+      if (cube && view->vk.layer_count > 1)
+         level_count = 1;
+      break;
+   case VK_IMAGE_VIEW_TYPE_CUBE:
+      type = A3XX_TEX_CUBE;
+      break;
+   case VK_IMAGE_VIEW_TYPE_3D:
+      type = A3XX_TEX_3D;
+      d[3] = A3XX_TEX_CONST_3_DEPTH(u_minify(layout->depth0, level)) |
+             A3XX_TEX_CONST_3_LAYERSZ1(layout->slices[level].size0) |
+             A3XX_TEX_CONST_3_LAYERSZ2(
+                layout->slices[layout->mip_levels - 1].size0);
+      break;
+   default:
+      break;
+   }
+
+   d[0] = A3XX_TEX_CONST_0_TILE_MODE(layout->tile_mode) |
+          COND(util_format_is_srgb(format), A3XX_TEX_CONST_0_SRGB) |
+          dr_a3xx_tex_swiz(zs ? PIPE_FORMAT_R8G8B8A8_UNORM : format, swiz[0],
+                           swiz[1], swiz[2], swiz[3]) |
+          A3XX_TEX_CONST_0_MIPLVLS(level_count - 1) |
+          A3XX_TEX_CONST_0_FMT(dr_a3xx_pipe2tex(format)) |
+          COND(util_format_is_pure_integer(format),
+               A3XX_TEX_CONST_0_NOCONVERT) |
+          A3XX_TEX_CONST_0_TYPE(type);
+   d[1] = A3XX_TEX_CONST_1_WIDTH(width) | A3XX_TEX_CONST_1_HEIGHT(height) |
+          A3XX_TEX_CONST_1_PITCHALIGN(layout->pitchalign - 4);
+   d[2] = A3XX_TEX_CONST_2_PITCH(fdl_pitch(layout, level));
+
+   for (uint32_t i = 0; i < level_count; i++) {
+      d[DR_A3XX_TEX_CONST_DWORDS + i] = dr_image_plane_iova(
+         image, plane, level + i,
+         type == A3XX_TEX_3D ? 0 : view->vk.base_array_layer);
+   }
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+dr_a3xx_CreateImageView(VkDevice _device,
+                        const VkImageViewCreateInfo *pCreateInfo,
+                        const VkAllocationCallbacks *pAllocator,
+                        VkImageView *pView)
+{
+   VK_FROM_HANDLE(dr_device, dev, _device);
+   VK_FROM_HANDLE(dr_image, image, pCreateInfo->image);
+
+   struct dr_image_view *view =
+      vk_image_view_create(&dev->vk, pCreateInfo, pAllocator, sizeof(*view));
+   if (!view)
+      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   /* TODO: the planes of Y'CbCr, the stencil */
+   view->format = vk_format_to_pipe_format(view->vk.format);
+   view->plane_count = 1;
+   dr_a3xx_view_descriptor(view, image,
+                           dr_image_aspect_plane(image, view->vk.aspects),
+                           view->format, view->descriptor[0]);
+
+   *pView = dr_image_view_to_handle(view);
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+dr_a3xx_CreateBufferView(VkDevice _device,
+                         const VkBufferViewCreateInfo *pCreateInfo,
+                         const VkAllocationCallbacks *pAllocator,
+                         VkBufferView *pView)
+{
+   VK_FROM_HANDLE(dr_device, dev, _device);
+   VK_FROM_HANDLE(dr_buffer, buffer, pCreateInfo->buffer);
+
+   struct dr_buffer_view *view =
+      vk_buffer_view_create(&dev->vk, pCreateInfo, pAllocator, sizeof(*view));
+   if (!view)
+      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   const enum pipe_format format = vk_format_to_pipe_format(view->vk.format);
+   uint32_t *d = view->descriptor;
+
+   /* a 1D texture.  TODO: more texels than it has in width */
+   memset(d, 0, sizeof(view->descriptor));
+   d[0] = COND(util_format_is_srgb(format), A3XX_TEX_CONST_0_SRGB) |
+          dr_a3xx_tex_swiz(format, PIPE_SWIZZLE_X, PIPE_SWIZZLE_Y,
+                           PIPE_SWIZZLE_Z, PIPE_SWIZZLE_W) |
+          A3XX_TEX_CONST_0_FMT(dr_a3xx_pipe2tex(format)) |
+          A3XX_TEX_CONST_0_NOCONVERT | A3XX_TEX_CONST_0_TYPE(A3XX_TEX_1D);
+   d[1] = A3XX_TEX_CONST_1_WIDTH(MIN2(view->vk.elements, 0x3fff)) |
+          A3XX_TEX_CONST_1_HEIGHT(1);
+   d[DR_A3XX_TEX_CONST_DWORDS] = buffer->iova + view->vk.offset;
+
+   *pView = dr_buffer_view_to_handle(view);
+   return VK_SUCCESS;
+}
+
+static enum a3xx_tex_clamp
+dr_a3xx_tex_clamp(VkSamplerAddressMode mode)
+{
+   switch (mode) {
+   case VK_SAMPLER_ADDRESS_MODE_REPEAT:
+      return A3XX_TEX_REPEAT;
+   case VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT:
+      return A3XX_TEX_MIRROR_REPEAT;
+   case VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE:
+      return A3XX_TEX_CLAMP_TO_EDGE;
+   case VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER:
+      return A3XX_TEX_CLAMP_TO_BORDER;
+   default:
+      /* of the power of two sizes alone: not reported */
+      return A3XX_TEX_MIRROR_CLAMP;
+   }
+}
+
+static enum a3xx_tex_filter
+dr_a3xx_tex_filter(VkFilter filter, bool aniso)
+{
+   if (filter == VK_FILTER_LINEAR)
+      return aniso ? A3XX_TEX_ANISO : A3XX_TEX_LINEAR;
+   return A3XX_TEX_NEAREST;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+dr_a3xx_CreateSampler(VkDevice _device, const VkSamplerCreateInfo *pCreateInfo,
+                      const VkAllocationCallbacks *pAllocator,
+                      VkSampler *pSampler)
+{
+   VK_FROM_HANDLE(dr_device, dev, _device);
+
+   struct dr_sampler *sampler =
+      vk_sampler_create(&dev->vk, pCreateInfo, pAllocator, sizeof(*sampler));
+   if (!sampler)
+      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   struct vk_sampler_state state;
+   vk_sampler_state_init(&state, pCreateInfo);
+
+   const uint32_t aniso =
+      state.anisotropy_enable && state.max_anisotropy > 1
+         ? util_last_bit(MIN2((unsigned)state.max_anisotropy >> 1, 8)) : 0;
+   /* 4.6 fixed point */
+   const float max_lod = 1023.0f / 64.0f;
+   struct dr_sampler_desc *desc = &sampler->desc;
+
+   memset(desc, 0, sizeof(*desc));
+   desc->samp[0] =
+      COND(state.unnormalized_coordinates, A3XX_TEX_SAMP_0_UNNORM_COORDS) |
+      COND(state.flags & VK_SAMPLER_CREATE_NON_SEAMLESS_CUBE_MAP_BIT_EXT,
+           A3XX_TEX_SAMP_0_CUBEMAPSEAMLESSFILTOFF) |
+      COND(state.mipmap_mode == VK_SAMPLER_MIPMAP_MODE_LINEAR,
+           A3XX_TEX_SAMP_0_MIPFILTER_LINEAR) |
+      A3XX_TEX_SAMP_0_XY_MAG(dr_a3xx_tex_filter(state.mag_filter, aniso)) |
+      A3XX_TEX_SAMP_0_XY_MIN(dr_a3xx_tex_filter(state.min_filter, aniso)) |
+      A3XX_TEX_SAMP_0_ANISO(aniso) |
+      A3XX_TEX_SAMP_0_WRAP_S(dr_a3xx_tex_clamp(state.address_mode_u)) |
+      A3XX_TEX_SAMP_0_WRAP_T(dr_a3xx_tex_clamp(state.address_mode_v)) |
+      A3XX_TEX_SAMP_0_WRAP_R(dr_a3xx_tex_clamp(state.address_mode_w)) |
+      /* VkCompareOp is in the order of adreno_compare_func */
+      COND(state.compare_enable,
+           A3XX_TEX_SAMP_0_COMPARE_FUNC(state.compare_op));
+   desc->samp[1] =
+      A3XX_TEX_SAMP_1_LOD_BIAS(CLAMP(state.mip_lod_bias, -16.0f, max_lod)) |
+      A3XX_TEX_SAMP_1_MIN_LOD(CLAMP(state.min_lod, 0.0f, max_lod)) |
+      A3XX_TEX_SAMP_1_MAX_LOD(CLAMP(state.max_lod, 0.0f, max_lod));
+
+   /* put in the order of the texture at the draw */
+   desc->bcolor_formatless =
+      state.address_mode_u == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER ||
+      state.address_mode_v == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER ||
+      state.address_mode_w == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+   desc->bcolor_int = vk_border_color_is_int(state.border_color);
+   desc->bcolor_value = state.border_color_value;
+
+   *pSampler = dr_sampler_to_handle(sampler);
+   return VK_SUCCESS;
+}

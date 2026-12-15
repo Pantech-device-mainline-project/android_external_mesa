@@ -21,11 +21,33 @@
  */
 #define DR_A3XX_SSBO_DW 2
 
+/* A view in a descriptor: the dwords of the texture, then the addresses of
+ * its levels, as many as the TP has in its table
+ */
+#define DR_A3XX_TEX_CONST_DWORDS 4
+#define DR_A3XX_BASETABLE_SZ     14
+
+/* where the textures of the fragment and the compute shaders begin in the
+ * tables of the TP, after those of the vertex shader
+ */
+#define DR_A3XX_MAX_TEX    16
+#define DR_A3XX_FS_TEX_OFF DR_A3XX_MAX_TEX
+
 static inline void
 dr_a3xx_wfi(struct dr_cs *cs)
 {
    dr_cs_pkt3(cs, CP_WAIT_FOR_IDLE, 1);
    dr_cs_emit(cs, 0);
+}
+
+static inline void
+dr_a3xx_emit_fs_tex_offset(struct dr_cs *cs)
+{
+   dr_cs_reg0(cs, REG_A3XX_TPL1_TP_FS_TEX_OFFSET,
+              A3XX_TPL1_TP_FS_TEX_OFFSET_SAMPLEROFFSET(DR_A3XX_FS_TEX_OFF) |
+              A3XX_TPL1_TP_FS_TEX_OFFSET_MEMOBJOFFSET(DR_A3XX_FS_TEX_OFF) |
+              A3XX_TPL1_TP_FS_TEX_OFFSET_BASETABLEPTR(DR_A3XX_BASETABLE_SZ *
+                                                      DR_A3XX_FS_TEX_OFF));
 }
 
 /* What of an indirect dispatch comes from the buffer, as packets the CP calls
@@ -58,6 +80,19 @@ uint32_t dr_a3xx_tex_swiz(enum pipe_format format, unsigned swizzle_r,
                           unsigned swizzle_g, unsigned swizzle_b,
                           unsigned swizzle_a);
 
+void dr_a3xx_get_format_features(enum pipe_format format,
+                                 VkFormatFeatureFlags2 *linear,
+                                 VkFormatFeatureFlags2 *optimal,
+                                 VkFormatFeatureFlags2 *buffer);
+
+/* dr_a3xx_cmd_draw.c */
+void dr_a3xx_cmd_set_layer(struct dr_cmd_buffer *cmd, uint32_t layer);
+
+/* dr_a3xx_image.c */
+struct dr_image;
+void dr_a3xx_image_plane_layout(struct dr_image *image, uint32_t plane,
+                                enum pipe_format format);
+
 /* dr_a3xx_cmd_meta.c */
 void dr_a3xx_meta_patch_dispatch(struct dr_cmd_buffer *cmd, uint32_t src,
                                  uint32_t ib, const uint16_t local[3]);
@@ -72,6 +107,8 @@ bool dr_a3xx_nir_has_shared_atomics(struct nir_shader *nir);
 void dr_a3xx_emit_consts(struct dr_cs *cs, mesa_shader_stage stage,
                          uint32_t vec4, uint32_t dwords,
                          const uint32_t *values);
+void dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd,
+                           const struct dr_shader *shader);
 void dr_a3xx_emit_shader_consts(struct dr_cmd_buffer *cmd,
                                 const struct dr_shader *shader);
 

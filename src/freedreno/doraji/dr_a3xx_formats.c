@@ -363,3 +363,49 @@ dr_a3xx_tex_swiz(enum pipe_format format, unsigned swizzle_r, unsigned swizzle_g
           A3XX_TEX_CONST_0_SWIZ_Z(tex_swiz(rswiz[2])) |
           A3XX_TEX_CONST_0_SWIZ_W(tex_swiz(rswiz[3]));
 }
+
+/* TODO: depth and stencil, storage images, Y'CbCr */
+void
+dr_a3xx_get_format_features(enum pipe_format format,
+                            VkFormatFeatureFlags2 *linear,
+                            VkFormatFeatureFlags2 *optimal,
+                            VkFormatFeatureFlags2 *buffer)
+{
+   const struct util_format_description *desc = util_format_description(format);
+
+   *linear = *optimal = *buffer = 0;
+   if (format == PIPE_FORMAT_NONE || !desc ||
+       util_format_is_depth_or_stencil(format))
+      return;
+
+   const bool integer = util_format_is_pure_integer(format);
+   const bool texture = dr_a3xx_pipe2tex(format) != TFMT_NONE;
+   const bool compressed = util_format_is_compressed(format);
+
+   if (dr_a3xx_pipe2vtx(format) != VFMT_NONE)
+      *buffer |= VK_FORMAT_FEATURE_2_VERTEX_BUFFER_BIT;
+   if (!texture)
+      return;
+   if (!compressed)
+      *buffer |= VK_FORMAT_FEATURE_2_UNIFORM_TEXEL_BUFFER_BIT;
+
+   *optimal |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT |
+               VK_FORMAT_FEATURE_2_BLIT_SRC_BIT |
+               VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT |
+               VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
+   /* not the 32-bit floats, which the filters do not take */
+   if (!integer && !(util_format_is_float(format) &&
+                     util_format_get_max_channel_size(format) > 16))
+      *optimal |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+
+   if (dr_a3xx_pipe2color(format) != RB_NONE &&
+       !(util_format_is_srgb(format) && desc->nr_channels < 3)) {
+      *optimal |= VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT |
+                  VK_FORMAT_FEATURE_2_BLIT_DST_BIT;
+      if (!integer)
+         *optimal |= VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BLEND_BIT;
+   }
+
+   /* nothing compressed is linear */
+   *linear = compressed ? 0 : *optimal;
+}
