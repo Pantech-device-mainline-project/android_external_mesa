@@ -50,6 +50,7 @@ dr_a3xx_get_device_extensions(const struct dr_physical_device *pdev,
       .KHR_device_group = true,
       .KHR_driver_properties = true,
       .KHR_get_memory_requirements2 = true,
+      .KHR_global_priority = true,
       .KHR_maintenance1 = true,
       .KHR_maintenance2 = true,
       .KHR_maintenance3 = true,
@@ -67,6 +68,8 @@ dr_a3xx_get_device_extensions(const struct dr_physical_device *pdev,
       .KHR_external_semaphore_fd = true,
       .KHR_external_fence = true,
       .KHR_external_fence_fd = true,
+      .EXT_global_priority = true,
+      .EXT_global_priority_query = true,
       .EXT_queue_family_foreign = true,
       .EXT_physical_device_drm = true,
 #if DETECT_OS_ANDROID
@@ -252,6 +255,8 @@ dr_a3xx_get_features(const struct dr_physical_device *pdev,
       .multiview = true,
       .samplerYcbcrConversion = true,
       .shaderDrawParameters = true,
+
+      .globalPriorityQuery = true,
    };
 }
 
