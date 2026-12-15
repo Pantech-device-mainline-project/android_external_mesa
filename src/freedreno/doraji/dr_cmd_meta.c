@@ -133,19 +133,7 @@ dr_device_finish_meta(struct dr_device *dev)
    vk_meta_device_finish(&dev->vk, &dev->meta);
 }
 
-/* What the draws of vk_meta write over */
-struct dr_meta_save {
-   struct vk_dynamic_graphics_state dynamic;
-   struct vk_vertex_input_state vi;
-   struct vk_sample_locations_state sl;
-   struct dr_shader *shaders[MESA_SHADER_COMPUTE + 1];
-   struct dr_vertex_buffer vb0;
-   struct dr_descriptor_set *set0;
-   uint32_t push_constants[DR_MAX_PUSH_CONSTANTS_SIZE / 4];
-   uint64_t query_scratch;
-};
-
-static void
+void
 dr_meta_begin(struct dr_cmd_buffer *cmd, struct dr_meta_save *save)
 {
    save->dynamic = cmd->vk.dynamic_graphics_state;
@@ -159,7 +147,7 @@ dr_meta_begin(struct dr_cmd_buffer *cmd, struct dr_meta_save *save)
    save->query_scratch = dr_query_pause(cmd);
 }
 
-static void
+void
 dr_meta_end(struct dr_cmd_buffer *cmd, const struct dr_meta_save *save)
 {
    cmd->vk.dynamic_graphics_state = save->dynamic;

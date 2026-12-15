@@ -313,6 +313,20 @@ enum a3xx_rop_code dr_rop(VkLogicOp op);
 bool dr_rop_reads_dst(VkLogicOp op);
 
 /* dr_cmd_meta.c */
+/* What the draws of vk_meta write over */
+struct dr_meta_save {
+   struct vk_dynamic_graphics_state dynamic;
+   struct vk_vertex_input_state vi;
+   struct vk_sample_locations_state sl;
+   struct dr_shader *shaders[MESA_SHADER_COMPUTE + 1];
+   struct dr_vertex_buffer vb0;
+   struct dr_descriptor_set *set0;
+   uint32_t push_constants[DR_MAX_PUSH_CONSTANTS_SIZE / 4];
+   uint64_t query_scratch;
+};
+
+void dr_meta_begin(struct dr_cmd_buffer *cmd, struct dr_meta_save *save);
+void dr_meta_end(struct dr_cmd_buffer *cmd, const struct dr_meta_save *save);
 void dr_meta_clear_rendering(struct dr_cmd_buffer *cmd,
                              const VkRenderingInfo *info);
 void dr_meta_resolve_rendering(struct dr_cmd_buffer *cmd,
