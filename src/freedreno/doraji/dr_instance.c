@@ -5,6 +5,9 @@
 
 #include "dr_instance.h"
 
+#include "util/detect_os.h"
+#include "vk_dispatch_trampolines.h"
+
 #include "dr_physical_device.h"
 
 static const struct vk_instance_extension_table dr_instance_extensions = {
@@ -90,8 +93,23 @@ dr_GetInstanceProcAddr(VkInstance _instance, const char *pName)
 {
    VK_FROM_HANDLE(dr_instance, instance, _instance);
 
-   return vk_instance_get_proc_addr(instance ? &instance->vk : NULL,
-                                    &dr_instance_entrypoints, pName);
+   PFN_vkVoidFunction func =
+      vk_instance_get_proc_addr(instance ? &instance->vk : NULL,
+                                &dr_instance_entrypoints, pName);
+
+#if DETECT_OS_ANDROID
+   /* The loader of Android exports the functions of the physical devices of
+    * Vulkan 1.1 to the instances of 1.0 too, and calls what it got here for
+    * them without a check.
+    */
+   if (!func && instance && pName) {
+      func = vk_physical_device_dispatch_table_get_if_supported(
+         &vk_physical_device_trampolines, pName, VK_API_VERSION_1_1,
+         &instance->vk.enabled_extensions);
+   }
+#endif
+
+   return func;
 }
 
 /* The loader wants a second GetInstanceProcAddr, for the LD_PRELOAD issues
