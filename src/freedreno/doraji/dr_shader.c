@@ -716,6 +716,8 @@ dr_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
    blob_write_uint32(blob, shader->push_dwords);
    blob_write_uint8(blob, shader->reads_input_attachments);
    blob_write_uint8(blob, shader->shared_atomics);
+   blob_write_uint8(blob, shader->ms_window);
+   blob_write_uint8(blob, shader->ms_sizes);
    dr_variant_write(blob, shader->variant);
 
    return !blob->out_of_memory;
@@ -742,6 +744,8 @@ dr_shader_deserialize(struct vk_device *vk_dev, struct blob_reader *blob,
    shader->push_dwords = blob_read_uint32(blob);
    shader->reads_input_attachments = blob_read_uint8(blob);
    shader->shared_atomics = blob_read_uint8(blob);
+   shader->ms_window = blob_read_uint8(blob);
+   shader->ms_sizes = blob_read_uint8(blob);
    if (!blob->overrun)
       shader->variant = dr_variant_read(blob, dev->pdev->compiler);
 
