@@ -902,9 +902,12 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
          const bool logic_op = dyn->cb.logic_op_enable && !integer &&
                                !util_format_is_float(format) &&
                                !util_format_is_srgb(format);
+         /* what the shader does not write would get what is in r0 */
+         const bool written =
+            VALIDREG(ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + i));
          const uint32_t write_mask =
-            (dyn->cb.color_write_enables & BITFIELD_BIT(i)) ? att->write_mask
-                                                           : 0;
+            written && (dyn->cb.color_write_enables & BITFIELD_BIT(i))
+               ? att->write_mask : 0;
 
          pitch = fdl_pitch(&image->layout[0], r->color[i]->vk.base_mip_level) /
                  image->layout[0].cpp;
