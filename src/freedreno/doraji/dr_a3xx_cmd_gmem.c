@@ -646,6 +646,12 @@ dr_a3xx_record_loads(struct dr_cmd_buffer *cmd, const struct dr_render_state *r)
                                r->gmem.color_base[i]);
          continue;
       }
+      if (i == 1 && r->color_count == 1 && r->color[0]) {
+         /* the second colour of the blending is of the format of the first */
+         dr_a3xx_emit_gmem_mrt(cs, r, i, r->color[0]->format,
+                               r->gmem.color_base[0]);
+         continue;
+      }
       dr_cs_pkt0(cs, REG_A3XX_RB_MRT_BUF_INFO(i), 2);
       dr_cs_emit(cs, A3XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB_R5G6B5_UNORM));
       dr_cs_emit(cs, 0);

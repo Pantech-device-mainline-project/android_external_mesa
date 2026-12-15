@@ -158,6 +158,14 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
                 wy * fdl_pitch(layout, level) + wx * 4 * layout->cpp;
          output = A3XX_SP_FS_IMAGE_OUTPUT_REG_MRTFORMAT(
             dr_a3xx_fs_output_format(format));
+      } else if (i == 1 && r->color_count == 1 && r->color[0]) {
+         /* the second colour of the blending is of the format of the first */
+         buf_info = A3XX_RB_MRT_BUF_INFO_COLOR_FORMAT(
+                       dr_a3xx_pipe2color(r->color[0]->format)) |
+                    COND(util_format_is_srgb(r->color[0]->format),
+                         A3XX_RB_MRT_BUF_INFO_COLOR_SRGB);
+         output = A3XX_SP_FS_IMAGE_OUTPUT_REG_MRTFORMAT(
+            dr_a3xx_fs_output_format(r->color[0]->format));
       }
 
       dr_cs_pkt0(cs, REG_A3XX_RB_MRT_BUF_INFO(i), 2);
