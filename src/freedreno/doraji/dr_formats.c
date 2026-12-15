@@ -91,11 +91,6 @@ dr_get_format_features(const struct dr_physical_device *pdev,
    enum pipe_format format = vk_format_to_pipe_format(vk_format);
    const struct util_format_description *desc = util_format_description(format);
 
-   if (pdev->info->chip == 3) {
-      dr_a3xx_get_format_features(format, linear, optimal, buffer);
-      return;
-   }
-
    *linear = *optimal = *buffer = 0;
 
    if (dr_format_ycbcr_supported(vk_format)) {
@@ -107,6 +102,11 @@ dr_get_format_features(const struct dr_physical_device *pdev,
                  VK_FORMAT_FEATURE_2_COSITED_CHROMA_SAMPLES_BIT |
                  VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER_BIT;
       *linear = *optimal;
+      return;
+   }
+
+   if (pdev->info->chip == 3) {
+      dr_a3xx_get_format_features(format, linear, optimal, buffer);
       return;
    }
 

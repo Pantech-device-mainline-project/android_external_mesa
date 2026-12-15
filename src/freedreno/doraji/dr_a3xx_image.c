@@ -246,12 +246,27 @@ dr_a3xx_CreateImageView(VkDevice _device,
    if (!view)
       return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
 
-   /* TODO: the planes of Y'CbCr */
-   view->format = vk_format_to_pipe_format(view->vk.format);
-   view->plane_count = 1;
-   dr_a3xx_view_descriptor(view, image,
-                           dr_image_aspect_plane(image, view->vk.aspects),
-                           view->format, view->descriptor[0]);
+   const VkImageAspectFlags planes = view->vk.aspects &
+                                     (VK_IMAGE_ASPECT_PLANE_0_BIT |
+                                      VK_IMAGE_ASPECT_PLANE_1_BIT |
+                                      VK_IMAGE_ASPECT_PLANE_2_BIT);
+   if (util_bitcount(planes) > 1) {
+      /* all the planes of Y'CbCr, as the formats of their own */
+      view->plane_count = image->plane_count;
+      for (uint32_t p = 0; p < image->plane_count; p++) {
+         const enum pipe_format format = vk_format_to_pipe_format(
+            vk_format_get_plane_format(view->vk.format, p));
+         if (p == 0)
+            view->format = format;
+         dr_a3xx_view_descriptor(view, image, p, format, view->descriptor[p]);
+      }
+   } else {
+      view->format = vk_format_to_pipe_format(view->vk.format);
+      view->plane_count = 1;
+      dr_a3xx_view_descriptor(view, image,
+                              dr_image_aspect_plane(image, view->vk.aspects),
+                              view->format, view->descriptor[0]);
+   }
 
    *pView = dr_image_view_to_handle(view);
    return VK_SUCCESS;

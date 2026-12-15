@@ -55,6 +55,7 @@ dr_a3xx_get_device_extensions(const struct dr_physical_device *pdev,
       .KHR_maintenance3 = true,
       .KHR_multiview = true,
       .KHR_relaxed_block_layout = true,
+      .KHR_sampler_ycbcr_conversion = true,
       .KHR_shader_draw_parameters = true,
       .KHR_storage_buffer_storage_class = true,
       .KHR_variable_pointers = true,
@@ -246,6 +247,7 @@ dr_a3xx_get_features(const struct dr_physical_device *pdev,
 
       /* Vulkan 1.1: of multiview, the draws repeated for each view */
       .multiview = true,
+      .samplerYcbcrConversion = true,
       .shaderDrawParameters = true,
    };
 }
