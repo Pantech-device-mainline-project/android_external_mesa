@@ -202,7 +202,9 @@ class A3xxGPUInfo(GPUInfo):
             threadsize_base = 8,
             # The blob has workgroups of up to 256 invocations with a barrier.
             max_waves = 32,
-            reg_size_vec4 = 96, # TODO: confirm this
+            # Measured on a330 with workgroups with a barrier: it hangs past
+            # this.
+            reg_size_vec4 = 64,
             gmem_size = gmem_size,
         )
 

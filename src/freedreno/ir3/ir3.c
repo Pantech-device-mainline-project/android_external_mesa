@@ -394,6 +394,11 @@ ir3_get_waves_per_wg(struct ir3_shader_variant *v, bool double_threadsize)
          /* We have to expect the worst case. */
          threads_per_wg = compiler->max_variable_workgroup_size;
       }
+   } else if (compiler->gen == 3) {
+      /* The quads are of 2x2 invocations, the ones at an odd edge not full */
+      threads_per_wg = DIV_ROUND_UP(v->local_size[0], 2) *
+                       DIV_ROUND_UP(v->local_size[1], 2) *
+                       v->local_size[2] * 4;
    } else {
       threads_per_wg = v->local_size[0] * v->local_size[1] * v->local_size[2];
    }
