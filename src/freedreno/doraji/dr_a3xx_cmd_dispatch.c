@@ -93,6 +93,102 @@ dr_a3xx_emit_cs_params(struct dr_cmd_buffer *cmd,
                        (const uint32_t *)&params);
 }
 
+static void
+dr_a3xx_run(struct dr_cs *cs, uint32_t indirect)
+{
+   if (indirect) {
+      /* not fetched before it is written */
+      dr_cs_pkt3(cs, CP_WAIT_FOR_ME, 1);
+      dr_cs_emit(cs, 0);
+      dr_cs_pkt3(cs, CP_INDIRECT_BUFFER_PFD, 2);
+      dr_cs_emit(cs, indirect);
+      dr_cs_emit(cs, sizeof(struct dr_a3xx_dispatch_ib) / 4);
+      dr_cs_reserve(cs, 1);
+      dr_cs_emit(cs, CP_TYPE2_PKT);
+   } else {
+      dr_cs_pkt3(cs, CP_RUN_OPENCL, 1);
+      dr_cs_emit(cs, 0);
+   }
+   dr_a3xx_wfi(cs);
+}
+
+/* Each dispatch deals its workgroups out to the SPs in turn, from the first
+ * one on, and HLSQ may never finish a later draw, of any process, unless each
+ * SP got a multiple of 16 quads: fill them up with an empty shader. The rule
+ * was found by trying sizes.
+ */
+static void
+dr_a3xx_fill_quads(struct dr_cs *cs, const struct ir3_shader_variant *v,
+                   const uint32_t groups[3], uint32_t indirect)
+{
+   static const uint32_t empty[8] = { 0x00000000, 0x03000000 /* end */ };
+   const uint32_t quads =
+      DIV_ROUND_UP(v->local_size[0] * v->local_size[1] * v->local_size[2],
+                   4) % 16;
+
+   if (!quads)
+      return;
+
+   dr_cs_reg0(cs, REG_A3XX_HLSQ_FS_CONTROL_REG,
+              A3XX_HLSQ_FS_CONTROL_REG_CONSTLENGTH(v->constlen +
+                                                   DR_A3XX_CS_SCRATCH_VEC4) |
+              A3XX_HLSQ_FS_CONTROL_REG_INSTRLENGTH(1));
+   dr_cs_reg0(cs, REG_A3XX_SP_FS_CTRL_REG0,
+              A3XX_SP_FS_CTRL_REG0_THREADMODE(MULTI) |
+              A3XX_SP_FS_CTRL_REG0_INSTRBUFFERMODE(BUFFER) |
+              A3XX_SP_FS_CTRL_REG0_CACHEINVALID |
+              A3XX_SP_FS_CTRL_REG0_HALFREGFOOTPRINT(v->info.max_half_reg + 1) |
+              A3XX_SP_FS_CTRL_REG0_FULLREGFOOTPRINT(v->info.max_reg + 1) |
+              A3XX_SP_FS_CTRL_REG0_THREADSIZE(
+                 v->info.double_threadsize ? FOUR_QUADS : TWO_QUADS) |
+              A3XX_SP_FS_CTRL_REG0_COMPUTEMODE |
+              A3XX_SP_FS_CTRL_REG0_LENGTH(1));
+   dr_cs_reg0(cs, REG_A3XX_SP_FS_LENGTH_REG, 1);
+
+   dr_cs_pkt3(cs, CP_LOAD_STATE, 2 + ARRAY_SIZE(empty));
+   dr_cs_emit(cs, CP_LOAD_STATE_0_DST_OFF(0) |
+                  CP_LOAD_STATE_0_STATE_SRC(SS_DIRECT) |
+                  CP_LOAD_STATE_0_STATE_BLOCK(SB_FRAG_SHADER) |
+                  CP_LOAD_STATE_0_NUM_UNIT(1));
+   dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_SHADER) |
+                  CP_LOAD_STATE_1_EXT_SRC_ADDR(0));
+   for (uint32_t i = 0; i < ARRAY_SIZE(empty); i++)
+      dr_cs_emit(cs, empty[i]);
+
+   if (indirect) {
+      /* as often as it takes, with the sizes the CP wrote */
+      for (uint32_t i = quads; i % 16; i += quads)
+         dr_a3xx_run(cs, indirect);
+      return;
+   }
+
+   /* The rest to 16 in as many workgroups. 16 for each of the 4 SPs are
+    * a multiple whatever their size.
+    */
+   const uint32_t local = (16 - quads) * 4;
+   const uint32_t count = (groups[0] * groups[1] * groups[2]) % 64;
+
+   if (!count)
+      return;
+
+   dr_cs_pkt0(cs, REG_A3XX_HLSQ_CL_NDRANGE_0_REG, 7);
+   dr_cs_emit(cs, A3XX_HLSQ_CL_NDRANGE_0_REG_WORKDIM(3) |
+                  A3XX_HLSQ_CL_NDRANGE_0_REG_LOCALSIZE0(local) |
+                  A3XX_HLSQ_CL_NDRANGE_0_REG_LOCALSIZE1(1) |
+                  A3XX_HLSQ_CL_NDRANGE_0_REG_LOCALSIZE2(1));
+   dr_cs_emit(cs, local * count);
+   dr_cs_emit(cs, 0);
+   dr_cs_emit(cs, 1);
+   dr_cs_emit(cs, 0);
+   dr_cs_emit(cs, 1);
+   dr_cs_emit(cs, 0);
+   dr_cs_pkt0(cs, REG_A3XX_HLSQ_CL_KERNEL_GROUP(0), 3);
+   dr_cs_emit(cs, count);
+   dr_cs_emit(cs, 1);
+   dr_cs_emit(cs, 1);
+   dr_a3xx_run(cs, 0);
+}
+
 /* indirect is a struct dr_a3xx_dispatch_ib with the groups, 0 when they are
  * those given
  */
@@ -248,20 +344,8 @@ dr_a3xx_dispatch(struct dr_cmd_buffer *cmd, const uint32_t base[3],
          dr_cs_emit(cs, ((const uint32_t *)v->bin)[i]);
    }
 
-   if (indirect) {
-      /* not fetched before it is written */
-      dr_cs_pkt3(cs, CP_WAIT_FOR_ME, 1);
-      dr_cs_emit(cs, 0);
-      dr_cs_pkt3(cs, CP_INDIRECT_BUFFER_PFD, 2);
-      dr_cs_emit(cs, indirect);
-      dr_cs_emit(cs, sizeof(struct dr_a3xx_dispatch_ib) / 4);
-      dr_cs_reserve(cs, 1);
-      dr_cs_emit(cs, CP_TYPE2_PKT);
-   } else {
-      dr_cs_pkt3(cs, CP_RUN_OPENCL, 1);
-      dr_cs_emit(cs, 0);
-   }
-   dr_a3xx_wfi(cs);
+   dr_a3xx_run(cs, indirect);
+   dr_a3xx_fill_quads(cs, v, groups, indirect);
 
    /* Out of the compute mode, as downstream ends its dispatches: with it left
     * on, the first dispatch of the next submit may hang.
