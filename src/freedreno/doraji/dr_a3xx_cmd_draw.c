@@ -874,6 +874,16 @@ dr_a3xx_blend_op(VkBlendOp op)
    }
 }
 
+/* The minimum and the maximum are of the colours times the factors here, and
+ * of the colours alone in Vulkan
+ */
+static enum adreno_rb_blend_factor
+dr_a3xx_blend_factor(VkBlendFactor factor, VkBlendOp op)
+{
+   return op == VK_BLEND_OP_MIN || op == VK_BLEND_OP_MAX
+      ? FACTOR_ONE : dr_blend_factor(factor);
+}
+
 static void
 dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *fs)
 {
@@ -933,17 +943,21 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
 
          blend_control =
             A3XX_RB_MRT_BLEND_CONTROL_RGB_SRC_FACTOR(
-               dr_blend_factor(att->src_color_blend_factor)) |
+               dr_a3xx_blend_factor(att->src_color_blend_factor,
+                                    att->color_blend_op)) |
             A3XX_RB_MRT_BLEND_CONTROL_RGB_BLEND_OPCODE(
                dr_a3xx_blend_op(att->color_blend_op)) |
             A3XX_RB_MRT_BLEND_CONTROL_RGB_DEST_FACTOR(
-               dr_blend_factor(att->dst_color_blend_factor)) |
+               dr_a3xx_blend_factor(att->dst_color_blend_factor,
+                                    att->color_blend_op)) |
             A3XX_RB_MRT_BLEND_CONTROL_ALPHA_SRC_FACTOR(
-               dr_blend_factor(att->src_alpha_blend_factor)) |
+               dr_a3xx_blend_factor(att->src_alpha_blend_factor,
+                                    att->alpha_blend_op)) |
             A3XX_RB_MRT_BLEND_CONTROL_ALPHA_BLEND_OPCODE(
                dr_a3xx_blend_op(att->alpha_blend_op)) |
             A3XX_RB_MRT_BLEND_CONTROL_ALPHA_DEST_FACTOR(
-               dr_blend_factor(att->dst_alpha_blend_factor)) |
+               dr_a3xx_blend_factor(att->dst_alpha_blend_factor,
+                                    att->alpha_blend_op)) |
             COND(!util_format_is_float(format),
                  A3XX_RB_MRT_BLEND_CONTROL_CLAMP_ENABLE);
       }
