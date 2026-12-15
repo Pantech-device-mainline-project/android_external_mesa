@@ -36,6 +36,10 @@ dr_a3xx_tile_mode(const struct dr_image *image, enum pipe_format format)
        image->modifier != DRM_FORMAT_MOD_INVALID || debug_get_option_linear())
       return LINEAR;
 
+   /* the shaders store to the images at addresses */
+   if (image->vk.usage & VK_IMAGE_USAGE_STORAGE_BIT)
+      return LINEAR;
+
    return dr_a3xx_pipe2color(format) != RB_NONE ? TILE_4X4 : LINEAR;
 }
 
@@ -189,6 +193,39 @@ dr_a3xx_view_descriptor(const struct dr_image_view *view,
          image, plane, level + i,
          type == A3XX_TEX_3D ? 0 : view->vk.base_array_layer);
    }
+}
+
+/* What the constants have of a storage image */
+void
+dr_a3xx_image_storage_desc(uint32_t *d, const struct dr_image_view *view,
+                           const struct dr_image *image)
+{
+   const struct fdl_layout *layout = &image->layout[0];
+   const uint32_t level = view->vk.base_mip_level;
+   const bool is_3d = view->vk.view_type == VK_IMAGE_VIEW_TYPE_3D;
+
+   d[DR_A3XX_IMAGE_IOVA] =
+      dr_image_iova(image, level, is_3d ? 0 : view->vk.base_array_layer);
+   d[DR_A3XX_IMAGE_PITCH] = fdl_pitch(layout, level);
+   d[DR_A3XX_IMAGE_SLICE] = fdl_layer_stride(layout, level);
+   d[DR_A3XX_IMAGE_WIDTH] =
+      util_format_get_nblocksx(layout->format, u_minify(layout->width0, level));
+   d[DR_A3XX_IMAGE_HEIGHT] = util_format_get_nblocksy(
+      layout->format, u_minify(layout->height0, level));
+   d[DR_A3XX_IMAGE_DEPTH] =
+      is_3d ? u_minify(layout->depth0, level) : view->vk.layer_count;
+}
+
+void
+dr_a3xx_buffer_storage_desc(uint32_t *d, const struct dr_buffer_view *view)
+{
+   const struct dr_buffer *buffer =
+      container_of(view->vk.buffer, struct dr_buffer, vk);
+
+   d[DR_A3XX_IMAGE_IOVA] = buffer->iova + view->vk.offset;
+   d[DR_A3XX_IMAGE_WIDTH] = view->vk.elements;
+   d[DR_A3XX_IMAGE_HEIGHT] = 1;
+   d[DR_A3XX_IMAGE_DEPTH] = 1;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL

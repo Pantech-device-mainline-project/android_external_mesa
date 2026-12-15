@@ -3,15 +3,16 @@
  * SPDX-License-Identifier: MIT
  */
 
-/* a3xx has no descriptors of storage buffers: the shaders load, store and do
- * atomics at addresses.  Those and the sizes are in the constants, the
- * accesses past a buffer dropped here.
+/* a3xx has no descriptors of storage buffers and images: the shaders load,
+ * store and do atomics at addresses.  Those and the sizes are in the
+ * constants, the accesses past them dropped here.
  */
 
 #include "dr_a3xx.h"
 
 #include "nir.h"
 #include "nir_builder.h"
+#include "nir_format_convert.h"
 
 static nir_def *
 load_table(nir_builder *b, nir_def *index, uint32_t table_vec4)
@@ -123,6 +124,154 @@ dr_a3xx_nir_lower_ssbos(nir_shader *nir, uint32_t table_vec4)
 {
    return nir_shader_intrinsics_pass(nir, lower_ssbo, nir_metadata_none,
                                      &table_vec4);
+}
+
+static nir_def *
+load_image(nir_builder *b, nir_def *index, uint32_t table_dword,
+           uint32_t first, uint32_t comps)
+{
+   return nir_load_const_ir3(b, comps, 32,
+                             nir_imul_imm(b, index, DR_A3XX_IMAGE_DW),
+                             .base = table_dword + first);
+}
+
+static bool
+lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   const uint32_t table = *(const uint32_t *)data;
+
+   switch (intr->intrinsic) {
+   case nir_intrinsic_image_load:
+   case nir_intrinsic_image_store:
+   case nir_intrinsic_image_atomic:
+   case nir_intrinsic_image_atomic_swap:
+   case nir_intrinsic_image_size:
+   case nir_intrinsic_image_samples:
+      break;
+   default:
+      return false;
+   }
+
+   const enum glsl_sampler_dim dim = nir_intrinsic_image_dim(intr);
+   const bool is_1d = dim == GLSL_SAMPLER_DIM_1D || dim == GLSL_SAMPLER_DIM_BUF;
+   const bool slices = dim == GLSL_SAMPLER_DIM_3D ||
+                       dim == GLSL_SAMPLER_DIM_CUBE ||
+                       nir_intrinsic_image_array(intr);
+
+   b->cursor = nir_before_instr(&intr->instr);
+
+   if (intr->intrinsic == nir_intrinsic_image_samples) {
+      nir_def_replace(&intr->def, nir_imm_intN_t(b, 1, intr->def.bit_size));
+      return true;
+   }
+
+   nir_def *index = intr->src[0].ssa;
+   nir_def *size = load_image(b, index, table, DR_A3XX_IMAGE_WIDTH, 3);
+
+   if (intr->intrinsic == nir_intrinsic_image_size) {
+      nir_def *comps[3];
+      uint32_t n = 0;
+
+      comps[n++] = nir_channel(b, size, 0);
+      if (!is_1d)
+         comps[n++] = nir_channel(b, size, 1);
+      if (dim == GLSL_SAMPLER_DIM_3D)
+         comps[n++] = nir_channel(b, size, 2);
+      else if (nir_intrinsic_image_array(intr))
+         comps[n++] = dim == GLSL_SAMPLER_DIM_CUBE
+                         ? nir_udiv_imm(b, nir_channel(b, size, 2), 6)
+                         : nir_channel(b, size, 2);
+      assert(n == intr->def.num_components);
+      nir_def_replace(&intr->def, nir_u2uN(b, nir_vec(b, comps, n),
+                                           intr->def.bit_size));
+      return true;
+   }
+
+   /* x, then y but in 1D, then the slice */
+   const enum pipe_format format = nir_intrinsic_format(intr);
+   const uint32_t bytes = util_format_get_blocksize(format);
+   nir_def *place = load_image(b, index, table, DR_A3XX_IMAGE_IOVA, 3);
+   nir_def *coord = intr->src[1].ssa;
+   nir_def *x = nir_channel(b, coord, 0);
+   nir_def *inside = nir_ult(b, x, nir_channel(b, size, 0));
+   nir_def *addr = nir_iadd(b, nir_channel(b, place, 0),
+                            nir_imul_imm(b, x, bytes));
+
+   assert(format != PIPE_FORMAT_NONE);
+
+   if (!is_1d) {
+      nir_def *y = nir_channel(b, coord, 1);
+      inside = nir_iand(b, inside, nir_ult(b, y, nir_channel(b, size, 1)));
+      addr = nir_iadd(b, addr, nir_imul(b, y, nir_channel(b, place, 1)));
+   }
+   if (slices) {
+      nir_def *z = nir_channel(b, coord, is_1d ? 1 : 2);
+      inside = nir_iand(b, inside, nir_ult(b, z, nir_channel(b, size, 2)));
+      addr = nir_iadd(b, addr, nir_imul(b, z, nir_channel(b, place, 2)));
+   }
+
+   const uint32_t bits = MIN2(bytes, 4) * 8;
+   const uint32_t comps = bytes * 8 / bits;
+   nir_def *result = NULL, *zero = NULL;
+
+   if (intr->intrinsic == nir_intrinsic_image_load) {
+      /* what is outside is as a texel of zeroes */
+      zero = nir_imm_zero(b, comps, 32);
+   } else if (intr->intrinsic != nir_intrinsic_image_store) {
+      zero = nir_imm_zero(b, 1, 32);
+   }
+
+   nir_if *nif = nir_push_if(b, inside);
+   switch (intr->intrinsic) {
+   case nir_intrinsic_image_load:
+      result = nir_u2u32(b, nir_load_global(b, comps, bits, addr,
+                                            .access =
+                                               nir_intrinsic_access(intr) &
+                                               ~ACCESS_CAN_REORDER,
+                                            .align_mul = bytes));
+      break;
+   case nir_intrinsic_image_store: {
+      nir_def *value = nir_format_pack_rgba(b, format, intr->src[3].ssa);
+      nir_store_global(b, nir_u2uN(b, nir_trim_vector(b, value, comps), bits),
+                       addr, .access = nir_intrinsic_access(intr),
+                       .align_mul = bytes);
+      break;
+   }
+   case nir_intrinsic_image_atomic:
+      result = nir_global_atomic(b, 32, addr, intr->src[3].ssa,
+                                 .atomic_op = nir_intrinsic_atomic_op(intr));
+      break;
+   default:
+      result =
+         nir_global_atomic_swap(b, 32, addr, intr->src[3].ssa,
+                                intr->src[4].ssa,
+                                .atomic_op = nir_intrinsic_atomic_op(intr));
+      break;
+   }
+   nir_pop_if(b, nif);
+
+   if (!result) {
+      nir_instr_remove(&intr->instr);
+      return true;
+   }
+
+   result = nir_if_phi(b, result, zero);
+   if (intr->intrinsic == nir_intrinsic_image_load) {
+      result = nir_format_unpack_rgba(b, result, format);
+      result = nir_trim_vector(b, result, intr->def.num_components);
+   }
+   nir_def_replace(&intr->def, result);
+   return true;
+}
+
+/* The storage images to global memory, with table_dword the place of their
+ * descriptions in the constants
+ */
+bool
+dr_a3xx_nir_lower_images(nir_shader *nir, uint32_t table_dword)
+{
+   return nir_shader_intrinsics_pass(nir, lower_image, nir_metadata_none,
+                                     &table_dword);
 }
 
 /* The loads of the uniform buffers give zero past a buffer, the size of which

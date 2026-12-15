@@ -21,6 +21,20 @@
  */
 #define DR_A3XX_SSBO_DW 2
 
+/* Then the storage images and texel buffers, which are linear: the address,
+ * the bytes from a row and from a slice to the next, and the size in texels,
+ * the layers as the depth
+ */
+#define DR_A3XX_IMAGE_DW 8
+enum {
+   DR_A3XX_IMAGE_IOVA,
+   DR_A3XX_IMAGE_PITCH,
+   DR_A3XX_IMAGE_SLICE,
+   DR_A3XX_IMAGE_WIDTH,
+   DR_A3XX_IMAGE_HEIGHT,
+   DR_A3XX_IMAGE_DEPTH,
+};
+
 /* A view in a descriptor: the dwords of the texture, then the addresses of
  * its levels, as many as the TP has in its table
  */
@@ -90,6 +104,12 @@ void dr_a3xx_cmd_set_layer(struct dr_cmd_buffer *cmd, uint32_t layer);
 
 /* dr_a3xx_image.c */
 struct dr_image;
+struct dr_image_view;
+struct dr_buffer_view;
+void dr_a3xx_image_storage_desc(uint32_t *d, const struct dr_image_view *view,
+                                const struct dr_image *image);
+void dr_a3xx_buffer_storage_desc(uint32_t *d,
+                                 const struct dr_buffer_view *view);
 void dr_a3xx_image_plane_layout(struct dr_image *image, uint32_t plane,
                                 enum pipe_format format);
 
@@ -101,6 +121,7 @@ void dr_a3xx_meta_patch_dispatch(struct dr_cmd_buffer *cmd, uint32_t src,
 bool dr_a3xx_nir_lower_global(struct nir_shader *nir);
 bool dr_a3xx_nir_check_ubos(struct nir_shader *nir, uint32_t size_dword);
 bool dr_a3xx_nir_lower_ssbos(struct nir_shader *nir, uint32_t table_vec4);
+bool dr_a3xx_nir_lower_images(struct nir_shader *nir, uint32_t table_dword);
 bool dr_a3xx_nir_has_shared_atomics(struct nir_shader *nir);
 
 /* dr_a3xx_cmd_descriptors.c: the constants of a shader but the driver params */

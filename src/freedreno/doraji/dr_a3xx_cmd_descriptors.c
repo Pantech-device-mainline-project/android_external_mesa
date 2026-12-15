@@ -141,8 +141,8 @@ dr_a3xx_emit_ubo_ptrs(struct dr_cmd_buffer *cmd,
    dr_a3xx_emit_alloc(&cmd->cs, v, alloc->offset_vec4, alloc->size_vec4, ptrs);
 }
 
-/* The addresses and the sizes of the storage buffers, then the sizes of the
- * uniform buffers
+/* The addresses and the sizes of the storage buffers, the storage images, then
+ * the sizes of the uniform buffers
  */
 static void
 dr_a3xx_emit_buffers(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
@@ -152,7 +152,9 @@ dr_a3xx_emit_buffers(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
    const struct ir3_const_allocation *alloc =
       &ir3_const_state(v)->allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET];
    const uint32_t ssbos = shader->slots.count[DR_SLOT_SSBO];
-   uint32_t table[align(DR_MAX_SSBOS * DR_A3XX_SSBO_DW + DR_MAX_UBOS, 4)];
+   const uint32_t images = shader->slots.count[DR_SLOT_IMAGE];
+   uint32_t table[align(DR_MAX_SSBOS * DR_A3XX_SSBO_DW +
+                        DR_MAX_IMAGES * DR_A3XX_IMAGE_DW + DR_MAX_UBOS, 4)];
 
    if (!alloc->size_vec4)
       return;
@@ -165,11 +167,18 @@ dr_a3xx_emit_buffers(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
          dr_slot_buffer(cmd, ds, &shader->slots.ssbo[i], &size);
       table[i * DR_A3XX_SSBO_DW + 1] = size;
    }
+   uint32_t *next = &table[ssbos * DR_A3XX_SSBO_DW];
+   for (uint32_t i = 0; i < images; i++, next += DR_A3XX_IMAGE_DW) {
+      const struct dr_image_desc *desc =
+         dr_slot_desc(ds, &shader->slots.image[i]);
+      if (desc)
+         memcpy(next, desc->view, DR_A3XX_IMAGE_DW * 4);
+   }
    /* those of a shader that checks them: without, no place for them */
    for (uint32_t i = 0; i < shader->slots.count[DR_SLOT_UBO]; i++) {
       uint32_t size;
       if (dr_slot_buffer(cmd, ds, &shader->slots.ubo[i], &size))
-         table[ssbos * DR_A3XX_SSBO_DW + i] = size;
+         next[i] = size;
    }
 
    dr_a3xx_emit_alloc(&cmd->cs, v, alloc->offset_vec4, alloc->size_vec4, table);

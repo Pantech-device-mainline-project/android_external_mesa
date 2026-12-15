@@ -365,6 +365,30 @@ dr_a3xx_tex_swiz(enum pipe_format format, unsigned swizzle_r, unsigned swizzle_g
 }
 
 /* TODO: depth and stencil, storage images, Y'CbCr */
+/* Those SPIR-V has a name for */
+static bool
+dr_a3xx_format_storage(enum pipe_format format)
+{
+   const struct util_format_description *desc = util_format_description(format);
+
+   switch (format) {
+   case PIPE_FORMAT_R11G11B10_FLOAT:
+   case PIPE_FORMAT_R10G10B10A2_UNORM:
+   case PIPE_FORMAT_R10G10B10A2_UINT:
+      return true;
+   default:
+      break;
+   }
+
+   return desc->layout == UTIL_FORMAT_LAYOUT_PLAIN && desc->is_array &&
+          desc->colorspace == UTIL_FORMAT_COLORSPACE_RGB &&
+          desc->nr_channels != 3 && desc->swizzle[0] == PIPE_SWIZZLE_X &&
+          (desc->nr_channels < 2 || desc->swizzle[1] == PIPE_SWIZZLE_Y) &&
+          desc->channel[0].type != UTIL_FORMAT_TYPE_FIXED &&
+          (desc->channel[0].normalized || desc->channel[0].pure_integer ||
+           desc->channel[0].type == UTIL_FORMAT_TYPE_FLOAT);
+}
+
 void
 dr_a3xx_get_format_features(enum pipe_format format,
                             VkFormatFeatureFlags2 *linear,
@@ -412,6 +436,18 @@ dr_a3xx_get_format_features(enum pipe_format format,
       return;
    if (!compressed)
       *buffer |= VK_FORMAT_FEATURE_2_UNIFORM_TEXEL_BUFFER_BIT;
+
+   /* what the shaders store at addresses, converted there */
+   if (dr_a3xx_format_storage(format)) {
+      const bool atomic = format == PIPE_FORMAT_R32_UINT ||
+                          format == PIPE_FORMAT_R32_SINT;
+
+      *buffer |= VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_BIT |
+                 COND(atomic,
+                      VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_ATOMIC_BIT);
+      *optimal |= VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT |
+                  COND(atomic, VK_FORMAT_FEATURE_2_STORAGE_IMAGE_ATOMIC_BIT);
+   }
 
    *optimal |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT |
                VK_FORMAT_FEATURE_2_BLIT_SRC_BIT |
