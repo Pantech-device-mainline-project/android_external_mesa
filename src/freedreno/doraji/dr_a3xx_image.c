@@ -274,15 +274,27 @@ dr_a3xx_CreateBufferView(VkDevice _device,
    const enum pipe_format format = vk_format_to_pipe_format(view->vk.format);
    uint32_t *d = view->descriptor;
 
-   /* a 1D texture.  TODO: more texels than it has in width */
+   const uint32_t texels = MAX2(view->vk.elements, 1);
+   const uint32_t pitch =
+      DR_A3XX_TEXEL_BUFFER_WIDTH * util_format_get_blocksize(format);
+
+   /* A texture of rows, as its width has not the room for 65536 texels. How
+    * many the last one has is in the place of the layers, see lower_tex_buf().
+    */
    memset(d, 0, sizeof(view->descriptor));
    d[0] = COND(util_format_is_srgb(format), A3XX_TEX_CONST_0_SRGB) |
           dr_a3xx_tex_swiz(format, PIPE_SWIZZLE_X, PIPE_SWIZZLE_Y,
                            PIPE_SWIZZLE_Z, PIPE_SWIZZLE_W) |
           A3XX_TEX_CONST_0_FMT(dr_a3xx_pipe2tex(format)) |
-          A3XX_TEX_CONST_0_NOCONVERT | A3XX_TEX_CONST_0_TYPE(A3XX_TEX_1D);
-   d[1] = A3XX_TEX_CONST_1_WIDTH(MIN2(view->vk.elements, 0x3fff)) |
-          A3XX_TEX_CONST_1_HEIGHT(1);
+          COND(util_format_is_pure_integer(format),
+               A3XX_TEX_CONST_0_NOCONVERT) |
+          A3XX_TEX_CONST_0_TYPE(A3XX_TEX_2D);
+   d[1] = A3XX_TEX_CONST_1_WIDTH(DR_A3XX_TEXEL_BUFFER_WIDTH) |
+          A3XX_TEX_CONST_1_HEIGHT(
+             DIV_ROUND_UP(texels, DR_A3XX_TEXEL_BUFFER_WIDTH)) |
+          A3XX_TEX_CONST_1_PITCHALIGN(1);
+   d[2] = A3XX_TEX_CONST_2_PITCH(pitch);
+   d[3] = A3XX_TEX_CONST_3_DEPTH((texels - 1) % DR_A3XX_TEXEL_BUFFER_WIDTH);
    d[DR_A3XX_TEX_CONST_DWORDS] = buffer->iova + view->vk.offset;
 
    *pView = dr_buffer_view_to_handle(view);

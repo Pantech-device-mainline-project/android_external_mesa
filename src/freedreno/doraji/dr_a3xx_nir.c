@@ -441,6 +441,82 @@ dr_a3xx_nir_lower_tex_ms(nir_shader *nir)
                               NULL);
 }
 
+/* The texels of the buffer of a texture */
+static nir_def *
+load_texel_count(nir_builder *b, const nir_tex_instr *of)
+{
+   const int offset = nir_tex_instr_src_index(of, nir_tex_src_texture_offset);
+   nir_tex_instr *tex = nir_tex_instr_create(b->shader, 1 + (offset >= 0));
+
+   tex->op = nir_texop_txs;
+   tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+   tex->is_array = true;
+   tex->dest_type = nir_type_int32;
+   tex->texture_index = of->texture_index;
+   tex->texture_non_uniform = of->texture_non_uniform;
+   tex->src[0] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(b, 0));
+   if (offset >= 0) {
+      tex->src[1] = nir_tex_src_for_ssa(nir_tex_src_texture_offset,
+                                        of->src[offset].src.ssa);
+   }
+   nir_def_init(&tex->instr, &tex->def, 3, 32);
+   nir_builder_instr_insert(b, &tex->instr);
+
+   /* the full rows, and the last one */
+   return nir_iadd(b, nir_imul_imm(b, nir_iadd_imm(
+                                         b, nir_channel(b, &tex->def, 1), -1),
+                                   DR_A3XX_TEXEL_BUFFER_WIDTH),
+                   nir_channel(b, &tex->def, 2));
+}
+
+/* The texel buffers, textures of rows: zero past the last texel */
+static bool
+lower_tex_buf(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   if (tex->sampler_dim != GLSL_SAMPLER_DIM_BUF)
+      return false;
+
+   b->cursor = nir_before_instr(&tex->instr);
+
+   if (tex->op == nir_texop_txs) {
+      nir_def_replace(&tex->def, nir_u2uN(b, load_texel_count(b, tex),
+                                          tex->def.bit_size));
+      return true;
+   }
+   if (tex->op != nir_texop_txf)
+      return false;
+
+   const int c = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+   nir_def *index =
+      nir_i2i32(b, nir_channel(b, tex->src[c].src.ssa, 0));
+   nir_def *inside = nir_ult(b, index, load_texel_count(b, tex));
+
+   index = nir_bcsel(b, inside, index, nir_imm_int(b, 0));
+   nir_src_rewrite(
+      &tex->src[c].src,
+      nir_vec2(b, nir_iand_imm(b, index, DR_A3XX_TEXEL_BUFFER_WIDTH - 1),
+               nir_ushr_imm(b, index,
+                            util_logbase2(DR_A3XX_TEXEL_BUFFER_WIDTH))));
+   tex->coord_components = 2;
+   tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+   if (nir_tex_instr_src_index(tex, nir_tex_src_lod) < 0)
+      nir_tex_instr_add_src(tex, nir_tex_src_lod, nir_imm_int(b, 0));
+
+   b->cursor = nir_after_instr(&tex->instr);
+   nir_def *texel =
+      nir_bcsel(b, inside, &tex->def,
+                nir_imm_zero(b, tex->def.num_components, tex->def.bit_size));
+   nir_def_rewrite_uses_after(&tex->def, texel);
+   return true;
+}
+
+bool
+dr_a3xx_nir_lower_tex_buf(nir_shader *nir)
+{
+   return nir_shader_tex_pass(nir, lower_tex_buf, nir_metadata_control_flow,
+                              NULL);
+}
+
 bool
 dr_a3xx_nir_has_shared_atomics(nir_shader *nir)
 {

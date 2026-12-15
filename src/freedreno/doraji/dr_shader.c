@@ -552,6 +552,7 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    if (a3xx) {
       NIR_PASS(_, nir, dr_a3xx_nir_lower_global);
       NIR_PASS(_, nir, dr_a3xx_nir_lower_tex_ms);
+      NIR_PASS(_, nir, dr_a3xx_nir_lower_tex_buf);
       if (info->stage == MESA_SHADER_VERTEX)
          NIR_PASS(_, nir, dr_a3xx_nir_lower_instance_id);
    }

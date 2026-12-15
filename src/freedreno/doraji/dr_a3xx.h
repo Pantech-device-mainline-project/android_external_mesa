@@ -47,6 +47,9 @@ enum {
 #define DR_A3XX_MAX_TEX    16
 #define DR_A3XX_FS_TEX_OFF DR_A3XX_MAX_TEX
 
+/* the texels of a row of a texel buffer, a texture of them */
+#define DR_A3XX_TEXEL_BUFFER_WIDTH 2048
+
 static inline void
 dr_a3xx_wfi(struct dr_cs *cs)
 {
@@ -181,6 +184,7 @@ bool dr_a3xx_nir_lower_ssbos(struct nir_shader *nir, uint32_t table_vec4);
 bool dr_a3xx_nir_lower_images(struct nir_shader *nir, uint32_t table_dword);
 bool dr_a3xx_nir_lower_instance_id(struct nir_shader *nir);
 bool dr_a3xx_nir_lower_tex_ms(struct nir_shader *nir);
+bool dr_a3xx_nir_lower_tex_buf(struct nir_shader *nir);
 bool dr_a3xx_nir_has_shared_atomics(struct nir_shader *nir);
 
 /* dr_a3xx_cmd_descriptors.c: the constants of a shader but the driver params */
