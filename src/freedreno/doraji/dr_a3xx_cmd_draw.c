@@ -1300,8 +1300,7 @@ dr_a3xx_emit_more_draws(struct dr_cmd_buffer *cmd,
 }
 
 /* a3xx has no packet for them: a shader writes those of each draw, with the
- * instances in parts. TODO: more than 266240 of them, and the end of an
- * instanced attribute in the middle of a part
+ * instances in parts. TODO: more than 266240 of them
  */
 static void
 dr_a3xx_draw_indirect_view(struct dr_cmd_buffer *cmd, bool indexed,
@@ -1324,6 +1323,9 @@ dr_a3xx_draw_indirect_view(struct dr_cmd_buffer *cmd, bool indexed,
    const uint32_t fetch_count = util_bitcount(instanced);
    const uint32_t ib_stride =
       fetch_count * 3 * sizeof(uint32_t) + sizeof(struct dr_a3xx_draw_ib);
+   const uint32_t parts = dr_a3xx_draw_parts(chunks, fetch_count);
+   const uint32_t more_parts =
+      dr_a3xx_draw_parts(DR_A3XX_DRAW_MORE_CHUNKS, fetch_count);
    uint64_t fetch_iova = 0;
 
    if (fetch_count) {
@@ -1335,9 +1337,8 @@ dr_a3xx_draw_indirect_view(struct dr_cmd_buffer *cmd, bool indexed,
          *fetch++ = cmd->state.fetch[j];
    }
 
-   char *ibs = dr_cmd_alloc(cmd, draw_count * chunks * ib_stride, 32, &iova);
-   char *more_ibs = dr_cmd_alloc(cmd, DR_A3XX_DRAW_MORE_CHUNKS * ib_stride, 32,
-                                 &more_iova);
+   char *ibs = dr_cmd_alloc(cmd, draw_count * parts * ib_stride, 32, &iova);
+   char *more_ibs = dr_cmd_alloc(cmd, more_parts * ib_stride, 32, &more_iova);
    /* that of each draw, that of the pass past the first chunks, then whether
     * there are some in each draw
     */
@@ -1350,6 +1351,7 @@ dr_a3xx_draw_indirect_view(struct dr_cmd_buffer *cmd, bool indexed,
    const uint32_t pass_iova = info_iova + draw_count * sizeof(*info);
    struct dr_a3xx_patch_draw args = {
       .chunks = chunks,
+      .parts = parts,
       .ib_stride = ib_stride,
       .fetch_iova = fetch_iova,
       .fetch_count = fetch_count,
@@ -1367,7 +1369,7 @@ dr_a3xx_draw_indirect_view(struct dr_cmd_buffer *cmd, bool indexed,
          .more = pass_iova + sizeof(*info) + i * sizeof(uint32_t),
       };
       args.info = info_iova + i * sizeof(*info);
-      args.ib = iova + i * chunks * ib_stride;
+      args.ib = iova + i * parts * ib_stride;
       dr_a3xx_meta_patch_draw(cmd, indexed, &args);
    }
 
@@ -1379,9 +1381,9 @@ dr_a3xx_draw_indirect_view(struct dr_cmd_buffer *cmd, bool indexed,
    dr_a3xx_draw_state(cmd, indexed);
 
    dr_a3xx_init_draw_ibs(cmd, indexed, vs, ibs, ib_stride,
-                         draw_count * chunks);
+                         draw_count * parts);
    dr_a3xx_init_draw_ibs(cmd, indexed, vs, more_ibs, ib_stride,
-                         DR_A3XX_DRAW_MORE_CHUNKS);
+                         more_parts);
 
    /* the same for the chunks past the first ones, recorded once, apart */
    struct dr_cs main_cs = cmd->cs;
@@ -1390,6 +1392,7 @@ dr_a3xx_draw_indirect_view(struct dr_cmd_buffer *cmd, bool indexed,
    dr_cs_ib_begin(cs, &cmd->rp_ibs);
    args.info = pass_iova;
    args.chunks = DR_A3XX_DRAW_MORE_CHUNKS;
+   args.parts = more_parts;
    args.ib = more_iova;
    dr_a3xx_emit_flush_all(cs);
    dr_a3xx_meta_patch_draw(cmd, indexed, &args);
@@ -1404,10 +1407,10 @@ dr_a3xx_draw_indirect_view(struct dr_cmd_buffer *cmd, bool indexed,
    dr_cs_pkt3(cs, CP_WAIT_FOR_ME, 1);
    dr_cs_emit(cs, 0);
    for (uint32_t i = 0; i < draw_count; i++) {
-      dr_a3xx_emit_ib(cs, iova + i * chunks * ib_stride,
-                      chunks * ib_stride / 4);
+      dr_a3xx_emit_ib(cs, iova + i * parts * ib_stride,
+                      parts * ib_stride / 4);
       dr_a3xx_emit_more_draws(cmd, &info[i], pass_iova, more_iova,
-                              DR_A3XX_DRAW_MORE_CHUNKS * ib_stride / 4);
+                              more_parts * ib_stride / 4);
    }
 
    /* the instanced attributes are of the last of them */

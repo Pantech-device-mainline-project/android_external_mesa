@@ -135,6 +135,16 @@ struct dr_a3xx_draw_ib {
    uint32_t index_bytes;
 };
 
+/* The parts that the instances of chunks are drawn in: another one where the
+ * buffer of an instanced attribute ends in a chunk.  The shader writes as many
+ * at a time as a chunk of the first pass has.
+ */
+static inline uint32_t
+dr_a3xx_draw_parts(uint32_t chunks, uint32_t fetch_count)
+{
+   return align(chunks + fetch_count, DR_A3XX_DRAW_IB_CHUNKS);
+}
+
 /* which draw they are of, in memory for the CP to write */
 struct dr_a3xx_draw_info {
    uint32_t src;
@@ -149,6 +159,7 @@ struct dr_a3xx_draw_info {
 struct dr_a3xx_patch_draw {
    uint32_t info; /* struct dr_a3xx_draw_info */
    uint32_t chunks;
+   uint32_t parts; /* dr_a3xx_draw_parts() */
    uint32_t ib;
    uint32_t ib_stride;
    uint32_t fetch_iova; /* struct dr_a3xx_fetch */

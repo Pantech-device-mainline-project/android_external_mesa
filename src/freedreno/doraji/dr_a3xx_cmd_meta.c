@@ -182,6 +182,133 @@ build_patch_dispatch(void)
    return b->shader;
 }
 
+/* The end of the buffer of the instanced attribute i, in instances from first
+ * on: 0 if it is at none of the size ones, or where a part ends anyway
+ */
+static nir_def *
+build_fetch_end(nir_builder *b, nir_def *fetch_iova, nir_def *i,
+                nir_def *first, nir_def *size)
+{
+   nir_def *fetch = nir_iadd(
+      b, fetch_iova, nir_imul_imm(b, i, sizeof(struct dr_a3xx_fetch)));
+   nir_def *last = nir_load_global(
+      b, 1, 32,
+      nir_iadd_imm(b, fetch, offsetof(struct dr_a3xx_fetch, last)),
+      .align_mul = 4);
+   nir_def *left = nir_isub(b, last, first);
+   nir_def *end = nir_iadd_imm(b, left, 1);
+   nir_def *valid = nir_iand(
+      b, nir_ult(b, left, size),
+      nir_ine_imm(b, nir_iand_imm(b, end, DR_A3XX_DRAW_INSTANCES - 1), 0));
+
+   return nir_bcsel(b, valid, end, nir_imm_int(b, 0));
+}
+
+/* The instances from first on that a part draws, from start to end: the parts
+ * end at each DR_A3XX_DRAW_INSTANCES of them, and where the buffer of an
+ * attribute does, as dr_a3xx_emit_instanced() has it. Past the last one start
+ * is size or more.
+ */
+static void
+build_draw_part(nir_builder *b, nir_def *part, nir_def *size, nir_def *first,
+                nir_def *fetch_iova, nir_def *fetch_count, nir_def **start,
+                nir_def **end)
+{
+   const struct glsl_type *uint = glsl_uint_type();
+   nir_variable *i_var = nir_local_variable_create(b->impl, uint, "i");
+   nir_variable *j_var = nir_local_variable_create(b->impl, uint, "j");
+   nir_variable *rank_var = nir_local_variable_create(b->impl, uint, "rank");
+   nir_variable *last_var = nir_local_variable_create(b->impl, uint, "last");
+   /* those that begin at the end of a buffer before this part */
+   nir_variable *ends_var = nir_local_variable_create(b->impl, uint, "ends");
+   /* where this part begins if it is one of those */
+   nir_variable *at_var = nir_local_variable_create(b->impl, uint, "at");
+   nir_def *zero = nir_imm_int(b, 0);
+
+   nir_store_var(b, i_var, zero, 0x1);
+   nir_store_var(b, ends_var, zero, 0x1);
+   nir_store_var(b, at_var, zero, 0x1);
+   nir_push_loop(b);
+   {
+      nir_def *i = nir_load_var(b, i_var);
+      nir_break_if(b, nir_uge(b, i, fetch_count));
+      nir_def *end_i = build_fetch_end(b, fetch_iova, i, first, size);
+
+      /* the parts before the one that begins there; of those at the same
+       * place only the last one draws
+       */
+      nir_store_var(b, rank_var,
+                    nir_iadd_imm(b, nir_udiv_imm(b, end_i,
+                                                 DR_A3XX_DRAW_INSTANCES), 1),
+                    0x1);
+      nir_store_var(b, last_var, nir_imm_int(b, 1), 0x1);
+      nir_store_var(b, j_var, zero, 0x1);
+      nir_push_loop(b);
+      {
+         nir_def *j = nir_load_var(b, j_var);
+         nir_break_if(b, nir_uge(b, j, fetch_count));
+         nir_def *end_j = build_fetch_end(b, fetch_iova, j, first, size);
+         nir_def *same = nir_ieq(b, end_i, end_j);
+         nir_def *ahead = nir_iand(
+            b, nir_ine_imm(b, end_j, 0),
+            nir_ior(b, nir_ult(b, end_j, end_i),
+                    nir_iand(b, same, nir_ult(b, j, i))));
+
+         nir_store_var(b, rank_var,
+                       nir_iadd(b, nir_load_var(b, rank_var),
+                                nir_b2i32(b, ahead)), 0x1);
+         nir_store_var(b, last_var,
+                       nir_bcsel(b, nir_iand(b, same, nir_ult(b, i, j)), zero,
+                                 nir_load_var(b, last_var)), 0x1);
+         nir_store_var(b, j_var, nir_iadd_imm(b, j, 1), 0x1);
+      }
+      nir_pop_loop(b, NULL);
+
+      nir_def *rank = nir_load_var(b, rank_var);
+      nir_def *valid = nir_ine_imm(b, end_i, 0);
+      nir_store_var(b, ends_var,
+                    nir_iadd(b, nir_load_var(b, ends_var),
+                             nir_b2i32(b, nir_iand(b, valid,
+                                                   nir_ult(b, rank, part)))),
+                    0x1);
+      nir_store_var(
+         b, at_var,
+         nir_bcsel(b, nir_iand(b, valid, nir_ieq(b, rank, part)),
+                   nir_bcsel(b, nir_ine_imm(b, nir_load_var(b, last_var), 0),
+                             end_i, size),
+                   nir_load_var(b, at_var)), 0x1);
+      nir_store_var(b, i_var, nir_iadd_imm(b, i, 1), 0x1);
+   }
+   nir_pop_loop(b, NULL);
+
+   nir_def *at = nir_load_var(b, at_var);
+   *start = nir_bcsel(
+      b, nir_ine_imm(b, at, 0), at,
+      nir_imul_imm(b, nir_isub(b, part, nir_load_var(b, ends_var)),
+                   DR_A3XX_DRAW_INSTANCES));
+
+   /* until the next one */
+   nir_store_var(b, last_var,
+                 nir_iadd_imm(b, nir_iand_imm(b, *start,
+                                              ~(DR_A3XX_DRAW_INSTANCES - 1)),
+                              DR_A3XX_DRAW_INSTANCES), 0x1);
+   nir_store_var(b, i_var, zero, 0x1);
+   nir_push_loop(b);
+   {
+      nir_def *i = nir_load_var(b, i_var);
+      nir_break_if(b, nir_uge(b, i, fetch_count));
+      nir_def *end_i = build_fetch_end(b, fetch_iova, i, first, size);
+      nir_def *next = nir_load_var(b, last_var);
+
+      nir_store_var(b, last_var,
+                    nir_bcsel(b, nir_ult(b, *start, end_i),
+                              nir_umin(b, next, end_i), next), 0x1);
+      nir_store_var(b, i_var, nir_iadd_imm(b, i, 1), 0x1);
+   }
+   nir_pop_loop(b, NULL);
+   *end = nir_load_var(b, last_var);
+}
+
 /* An invocation for each struct dr_a3xx_draw_ib, that writes what a
  * VkDrawIndirectCommand or a VkDrawIndexedIndirectCommand has of it
  */
@@ -218,31 +345,35 @@ build_patch_draw(bool indexed)
                                 .align_mul = 4)
               : nir_channel(b, cmd, 3);
 
-   nir_def *chunk = nir_channel(b, nir_load_global_invocation_id(b, 32), 0);
+   nir_def *part = nir_channel(b, nir_load_global_invocation_id(b, 32), 0);
    nir_def *ib = nir_iadd(b, PUSH(ib),
-                          nir_imul(b, chunk, PUSH(ib_stride)));
+                          nir_imul(b, part, PUSH(ib_stride)));
    nir_def *fetch_count = PUSH(fetch_count);
    nir_def *fetches = ib;
    ib = nir_iadd(b, ib, nir_imul_imm(b, fetch_count, 12));
    nir_def *before = nir_channel(b, info, 1);
-   nir_def *done =
-      nir_iadd(b, before, nir_imul_imm(b, chunk, DR_A3XX_DRAW_INSTANCES));
+   nir_def *size = nir_imul_imm(b, PUSH(chunks), DR_A3XX_DRAW_INSTANCES);
 
-   nir_push_if(b, nir_ieq_imm(b, chunk, 0));
+   nir_push_if(b, nir_ieq_imm(b, part, 0));
    {
-      nir_def *end = nir_iadd(
-         b, before, nir_imul_imm(b, PUSH(chunks), DR_A3XX_DRAW_INSTANCES));
-      nir_def *more = nir_iand(b, nir_ine_imm(b, count, 0),
-                               nir_ult(b, end, instances));
+      nir_def *more =
+         nir_iand(b, nir_ine_imm(b, count, 0),
+                  nir_ult(b, nir_iadd(b, before, size), instances));
       nir_store_global(b, nir_b2i32(b, more), nir_channel(b, info, 3),
                        .align_mul = 4);
    }
    nir_pop_if(b, NULL);
 
-   nir_def *none = nir_ior(b, nir_ieq_imm(b, count, 0),
-                           nir_uge(b, done, instances));
-   nir_def *n = nir_umin(b, nir_isub(b, instances, done),
-                         nir_imm_int(b, DR_A3XX_DRAW_INSTANCES));
+   nir_def *done, *next;
+   build_draw_part(b, part, size, nir_iadd(b, first_instance, before),
+                   PUSH(fetch_iova), fetch_count, &done, &next);
+   nir_def *past_all = nir_uge(b, done, size);
+   done = nir_iadd(b, before, done);
+   next = nir_iadd(b, before, next);
+   nir_def *none = nir_ior(b, past_all,
+                           nir_ior(b, nir_ieq_imm(b, count, 0),
+                                   nir_uge(b, done, instances)));
+   nir_def *n = nir_isub(b, nir_umin(b, instances, next), done);
 
    STORE(hdr, nir_bcsel(
                  b, none,
@@ -592,7 +723,7 @@ dr_a3xx_meta_patch_draw(struct dr_cmd_buffer *cmd, bool indexed,
                          indexed ? DR_A3XX_META_PATCH_DRAW_INDEXED
                                  : DR_A3XX_META_PATCH_DRAW,
                          args, sizeof(*args),
-                         args->chunks / DR_A3XX_DRAW_IB_CHUNKS, 1, 1);
+                         args->parts / DR_A3XX_DRAW_IB_CHUNKS, 1, 1);
    dr_a3xx_meta_end(cmd, &save);
 }
 
