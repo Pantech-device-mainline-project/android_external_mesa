@@ -717,6 +717,8 @@ dr_a3xx_limit_properties(struct vk_properties *props)
    props->sampledImageIntegerSampleCounts = VK_SAMPLE_COUNT_1_BIT;
    props->storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT;
    props->timestampComputeAndGraphics = false;
+   /* the rasterizer has 4 bits below a pixel */
+   props->subPixelPrecisionBits = 4;
    /* turned the other way */
    props->standardSampleLocations = false;
    /* as the OpenCL blob with a barrier */
