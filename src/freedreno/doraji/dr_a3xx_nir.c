@@ -517,6 +517,89 @@ dr_a3xx_nir_lower_tex_buf(nir_shader *nir)
                               NULL);
 }
 
+/* The least of the coordinates of the three vertices, times the same */
+static nir_def *
+min_barycentric(nir_builder *b, nir_def *ijw)
+{
+   nir_def *i = nir_channel(b, ijw, 0), *j = nir_channel(b, ijw, 1);
+   nir_def *k = nir_fsub(b, nir_fsub(b, nir_channel(b, ijw, 2), i), j);
+
+   return nir_fmin(b, nir_fmin(b, i, j), k);
+}
+
+/* a3xx gives no coordinates at the centroids, whatever is turned on for them:
+ * those at the center if it is in the primitive, or at the sample that is the
+ * most inside of it.  The coordinates times 1/w, and 1/w, are linear on the
+ * screen.
+ */
+static nir_def *
+build_centroid(nir_builder *b, enum glsl_interp_mode mode)
+{
+   /* in 1/16 of a pixel off its center, see dr_a3xx_raster_scale() */
+   static const int8_t samples[4][2] = {
+      { -6, -2 }, { 2, -6 }, { -2, 6 }, { 6, 2 },
+   };
+   nir_def *ij = nir_load_barycentric_pixel(b, 32, .interp_mode = mode);
+   nir_def *w = mode == INTERP_MODE_NOPERSPECTIVE
+                   ? nir_imm_float(b, 1.0f)
+                   : nir_channel(b, nir_load_frag_coord(b), 3);
+   nir_def *center = nir_vec3(b, nir_fmul(b, nir_channel(b, ij, 0), w),
+                              nir_fmul(b, nir_channel(b, ij, 1), w), w);
+   nir_def *dx = nir_ddx(b, center), *dy = nir_ddy(b, center);
+   nir_def *best = NULL, *best_inside = NULL;
+
+   for (uint32_t i = 0; i < ARRAY_SIZE(samples); i++) {
+      nir_def *at = nir_fadd(
+         b, center,
+         nir_fadd(b, nir_fmul_imm(b, dx, samples[i][0] / 16.0f),
+                  nir_fmul_imm(b, dy, samples[i][1] / 16.0f)));
+      nir_def *inside = min_barycentric(b, at);
+
+      if (!best) {
+         best = at;
+         best_inside = inside;
+         continue;
+      }
+      nir_def *better = nir_flt(b, best_inside, inside);
+      best = nir_bcsel(b, better, at, best);
+      best_inside = nir_bcsel(b, better, inside, best_inside);
+   }
+
+   best = nir_fmul(b, nir_trim_vector(b, best, 2),
+                   nir_frcp(b, nir_channel(b, best, 2)));
+   return nir_bcsel(b, nir_fge_imm(b, min_barycentric(b, center), 0.0f), ij,
+                    best);
+}
+
+static bool
+lower_centroid(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   nir_def **centroids = data;
+
+   if (intr->intrinsic != nir_intrinsic_load_barycentric_centroid)
+      return false;
+
+   const bool linear =
+      nir_intrinsic_interp_mode(intr) == INTERP_MODE_NOPERSPECTIVE;
+   if (!centroids[linear]) {
+      /* where all of the quad is */
+      b->cursor = nir_before_impl(b->impl);
+      centroids[linear] = build_centroid(
+         b, linear ? INTERP_MODE_NOPERSPECTIVE : INTERP_MODE_SMOOTH);
+   }
+   nir_def_replace(&intr->def, centroids[linear]);
+   return true;
+}
+
+bool
+dr_a3xx_nir_lower_centroid(nir_shader *nir)
+{
+   nir_def *centroids[2] = { NULL, NULL };
+
+   return nir_shader_intrinsics_pass(nir, lower_centroid,
+                                     nir_metadata_control_flow, centroids);
+}
+
 bool
 dr_a3xx_nir_has_shared_atomics(nir_shader *nir)
 {
