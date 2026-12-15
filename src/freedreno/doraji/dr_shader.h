@@ -123,6 +123,11 @@ struct dr_shader {
     */
    uint32_t push_dwords;
 
+   /* a compute shader with atomics of the shared memory, which a3xx runs
+    * otherwise
+    */
+   bool shared_atomics;
+
    /* a fragment shader that reads input attachments, see dr_feedback.c */
    bool reads_input_attachments;
 

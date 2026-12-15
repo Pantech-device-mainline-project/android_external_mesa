@@ -1,0 +1,222 @@
+/*
+ * Copyright © 2026 hiru
+ * SPDX-License-Identifier: MIT
+ */
+
+/* The constants of the shaders of a3xx, where the addresses of the buffers
+ * are too
+ */
+
+#include "dr_a3xx.h"
+
+#include "dr_bo.h"
+#include "dr_buffer.h"
+#include "dr_device.h"
+
+static enum adreno_state_block
+dr_a3xx_sb(mesa_shader_stage stage)
+{
+   /* the compute shaders run as fragment shaders */
+   return stage == MESA_SHADER_VERTEX ? SB_VERT_SHADER : SB_FRAG_SHADER;
+}
+
+/* dwords to the constants of a shader, from vec4 on: the units are of two */
+void
+dr_a3xx_emit_consts(struct dr_cs *cs, mesa_shader_stage stage, uint32_t vec4,
+                    uint32_t dwords, const uint32_t *values)
+{
+   assert(dwords && dwords % 4 == 0);
+
+   dr_cs_pkt3(cs, CP_LOAD_STATE, 2 + dwords);
+   dr_cs_emit(cs, CP_LOAD_STATE_0_DST_OFF(vec4 * 2) |
+                  CP_LOAD_STATE_0_STATE_SRC(SS_DIRECT) |
+                  CP_LOAD_STATE_0_STATE_BLOCK(dr_a3xx_sb(stage)) |
+                  CP_LOAD_STATE_0_NUM_UNIT(dwords / 2));
+   dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS));
+   for (uint32_t i = 0; i < dwords; i++)
+      dr_cs_emit(cs, values ? values[i] : 0);
+}
+
+/* The values of an allocation, those the shader has constants for */
+static void
+dr_a3xx_emit_alloc(struct dr_cs *cs, const struct ir3_shader_variant *v,
+                   uint32_t offset_vec4, uint32_t size_vec4,
+                   const uint32_t *values)
+{
+   if (!size_vec4 || offset_vec4 >= v->constlen)
+      return;
+
+   dr_a3xx_emit_consts(cs, v->type, offset_vec4,
+                       MIN2(size_vec4, v->constlen - offset_vec4) * 4, values);
+}
+
+/* The ranges of the uniform buffers ir3 moved to the constants, zero past
+ * the buffer.  None in the compute shaders: CP_RUN_OPENCL hangs after a load
+ * from memory.
+ */
+static void
+dr_a3xx_emit_ubo_ranges(struct dr_cmd_buffer *cmd,
+                        const struct dr_shader *shader,
+                        const struct dr_descriptor_state *ds)
+{
+   const struct ir3_shader_variant *v = shader->variant;
+   const struct ir3_const_state *const_state = ir3_const_state(v);
+   const struct ir3_ubo_analysis_state *state = &const_state->ubo_state;
+   struct dr_cs *cs = &cmd->cs;
+
+   for (uint32_t i = 0; i < state->num_enabled; i++) {
+      const struct ir3_ubo_range *range = &state->range[i];
+      const uint32_t block = range->ubo.block;
+      uint32_t va = 0, in_buffer = 0;
+
+      if (16 * v->constlen <= range->offset)
+         continue;
+      const uint32_t size =
+         MIN2(range->end - range->start, 16 * v->constlen - range->offset);
+      if (!size)
+         continue;
+
+      if (block == const_state->consts_ubo.idx) {
+         va = shader->iova + v->info.constant_data_offset;
+         in_buffer = size;
+      } else if (block < shader->slots.count[DR_SLOT_UBO]) {
+         uint32_t buffer_size;
+         va = dr_slot_buffer(cmd, ds, &shader->slots.ubo[block],
+                             &buffer_size);
+         if (va && buffer_size > range->start)
+            in_buffer = MIN2(align(buffer_size - range->start, 16), size);
+      }
+
+      if (in_buffer) {
+         dr_cs_pkt3(cs, CP_LOAD_STATE, 2);
+         dr_cs_emit(cs, CP_LOAD_STATE_0_DST_OFF(range->offset / 8) |
+                        CP_LOAD_STATE_0_STATE_SRC(SS_INDIRECT) |
+                        CP_LOAD_STATE_0_STATE_BLOCK(dr_a3xx_sb(v->type)) |
+                        CP_LOAD_STATE_0_NUM_UNIT(in_buffer / 8));
+         dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS) |
+                        CP_LOAD_STATE_1_EXT_SRC_ADDR(va + range->start));
+      }
+      if (in_buffer < size) {
+         dr_a3xx_emit_consts(cs, v->type, (range->offset + in_buffer) / 16,
+                             (size - in_buffer) / 4, NULL);
+      }
+   }
+}
+
+/* The addresses of the uniform buffers, which ldg reads what is not in the
+ * constants of
+ *
+ * TODO: the loads past a buffer
+ */
+static void
+dr_a3xx_emit_ubo_ptrs(struct dr_cmd_buffer *cmd,
+                      const struct dr_shader *shader,
+                      const struct dr_descriptor_state *ds)
+{
+   const struct ir3_shader_variant *v = shader->variant;
+   const struct ir3_const_state *const_state = ir3_const_state(v);
+   const struct ir3_const_allocation *alloc =
+      &const_state->allocs.consts[IR3_CONST_ALLOC_UBO_PTRS];
+
+   if (!alloc->size_vec4)
+      return;
+
+   uint32_t ptrs[align(DR_MAX_UBOS + 8, 4)];
+   memset(ptrs, 0, sizeof(ptrs));
+   assert(alloc->size_vec4 * 4 <= ARRAY_SIZE(ptrs));
+
+   for (uint32_t i = 0; i < const_state->num_ubos; i++) {
+      uint32_t size;
+
+      if (i == const_state->consts_ubo.idx)
+         ptrs[i] = shader->iova + v->info.constant_data_offset;
+      else if (i < shader->slots.count[DR_SLOT_UBO])
+         ptrs[i] = dr_slot_buffer(cmd, ds, &shader->slots.ubo[i], &size);
+   }
+
+   dr_a3xx_emit_alloc(&cmd->cs, v, alloc->offset_vec4, alloc->size_vec4, ptrs);
+}
+
+static void
+dr_a3xx_emit_ssbos(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
+                   const struct dr_descriptor_state *ds)
+{
+   const struct ir3_shader_variant *v = shader->variant;
+   const struct ir3_const_allocation *alloc =
+      &ir3_const_state(v)->allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET];
+   uint32_t table[align(DR_MAX_SSBOS * DR_A3XX_SSBO_DW, 4)];
+
+   memset(table, 0, sizeof(table));
+   for (uint32_t i = 0; i < shader->slots.count[DR_SLOT_SSBO]; i++) {
+      uint32_t size;
+      table[i * DR_A3XX_SSBO_DW] =
+         dr_slot_buffer(cmd, ds, &shader->slots.ssbo[i], &size);
+      table[i * DR_A3XX_SSBO_DW + 1] = size;
+   }
+
+   dr_a3xx_emit_alloc(&cmd->cs, v, alloc->offset_vec4,
+                      MIN2(alloc->size_vec4, ARRAY_SIZE(table) / 4), table);
+}
+
+void
+dr_a3xx_emit_shader_consts(struct dr_cmd_buffer *cmd,
+                           const struct dr_shader *shader)
+{
+   const struct ir3_shader_variant *v = shader->variant;
+   const struct ir3_const_state *const_state = ir3_const_state(v);
+   const struct dr_descriptor_state *ds =
+      dr_cmd_descriptors(cmd, shader->vk.stage);
+
+   dr_a3xx_emit_ubo_ranges(cmd, shader, ds);
+   dr_a3xx_emit_ubo_ptrs(cmd, shader, ds);
+   dr_a3xx_emit_ssbos(cmd, shader, ds);
+
+   if (v->imm_state.count) {
+      dr_a3xx_emit_alloc(&cmd->cs, v,
+                         const_state->allocs.max_const_offset_vec4,
+                         DIV_ROUND_UP(v->imm_state.count, 4),
+                         v->imm_state.values);
+   }
+
+   if (shader->push_dwords) {
+      STATIC_ASSERT(sizeof(cmd->state.push_constants) % 16 == 0);
+      dr_a3xx_emit_alloc(
+         &cmd->cs, v,
+         const_state->allocs.consts[IR3_CONST_ALLOC_PUSH_CONSTS].offset_vec4,
+         MIN2(DIV_ROUND_UP(shader->push_dwords, 4),
+              sizeof(cmd->state.push_constants) / 16),
+         (const uint32_t *)cmd->state.push_constants);
+   }
+}
+
+/* The binding of the descriptors and the push constants, which emits nothing:
+ * that of a5xx
+ */
+VKAPI_ATTR void VKAPI_CALL
+dr_a3xx_CmdBindDescriptorSets2(VkCommandBuffer commandBuffer,
+                               const VkBindDescriptorSetsInfo *info)
+{
+   dr_a5xx_CmdBindDescriptorSets2(commandBuffer, info);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_a3xx_CmdPushDescriptorSet2(VkCommandBuffer commandBuffer,
+                              const VkPushDescriptorSetInfo *info)
+{
+   dr_a5xx_CmdPushDescriptorSet2(commandBuffer, info);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_a3xx_CmdPushDescriptorSetWithTemplate2(
+   VkCommandBuffer commandBuffer,
+   const VkPushDescriptorSetWithTemplateInfo *info)
+{
+   dr_a5xx_CmdPushDescriptorSetWithTemplate2(commandBuffer, info);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dr_a3xx_CmdPushConstants2(VkCommandBuffer commandBuffer,
+                          const VkPushConstantsInfo *info)
+{
+   dr_a5xx_CmdPushConstants2(commandBuffer, info);
+}
