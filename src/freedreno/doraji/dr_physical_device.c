@@ -36,7 +36,7 @@
 /* The counter of CP_ALWAYS_ON_COUNTER: 19.2 MHz */
 #define DR_ALWAYS_ON_FREQUENCY 19200000
 
-/* Adreno 3xx: Vulkan 1.1, the extensions promoted to it and the ones of the
+/* Adreno 3xx: Vulkan 1.2, the extensions promoted to it and the ones of the
  * window systems
  */
 static void
@@ -61,6 +61,26 @@ dr_a3xx_get_device_extensions(const struct dr_physical_device *pdev,
       .KHR_shader_draw_parameters = true,
       .KHR_storage_buffer_storage_class = true,
       .KHR_variable_pointers = true,
+
+      /* promoted to 1.2 */
+      .KHR_8bit_storage = true,
+      .KHR_buffer_device_address = true,
+      .KHR_create_renderpass2 = true,
+      .KHR_depth_stencil_resolve = true,
+      .KHR_image_format_list = true,
+      .KHR_imageless_framebuffer = true,
+      .KHR_sampler_mirror_clamp_to_edge = true,
+      .KHR_separate_depth_stencil_layouts = true,
+      .KHR_shader_float16_int8 = true,
+      .KHR_shader_float_controls = true,
+      .KHR_shader_subgroup_extended_types = true,
+      .KHR_spirv_1_4 = true,
+      .KHR_timeline_semaphore = true,
+      .KHR_uniform_buffer_standard_layout = true,
+      .KHR_vulkan_memory_model = true,
+      .EXT_host_query_reset = true,
+      .EXT_scalar_block_layout = true,
+      .EXT_separate_stencil_usage = true,
 
       .KHR_external_memory = true,
       .KHR_external_memory_fd = true,
@@ -238,7 +258,7 @@ dr_formats_sampled(VkFormat first, VkFormat last)
    return true;
 }
 
-/* Adreno 3xx: the features Vulkan 1.1 requires; more as the backend does them */
+/* Adreno 3xx: the features Vulkan 1.2 requires, and what else it can do */
 static void
 dr_a3xx_get_features(const struct dr_physical_device *pdev,
                      struct vk_features *features)
@@ -281,6 +301,26 @@ dr_a3xx_get_features(const struct dr_physical_device *pdev,
       .shaderDrawParameters = true,
       .variablePointersStorageBuffer = true,
       .variablePointers = true,
+
+      /* Vulkan 1.2 */
+      .samplerMirrorClampToEdge = true,
+      .shaderUniformTexelBufferArrayDynamicIndexing = true,
+      .shaderStorageTexelBufferArrayDynamicIndexing = true,
+      .scalarBlockLayout = true,
+      .storageBuffer8BitAccess = true,
+      .uniformAndStorageBuffer8BitAccess = true,
+      .shaderInt8 = true,
+      .bufferDeviceAddress = true,
+      .vulkanMemoryModel = true,
+      .vulkanMemoryModelDeviceScope = true,
+      .vulkanMemoryModelAvailabilityVisibilityChains = true,
+      .uniformBufferStandardLayout = true,
+      .shaderSubgroupExtendedTypes = true,
+      .separateDepthStencilLayouts = true,
+      .hostQueryReset = true,
+      .imagelessFramebuffer = true,
+      .timelineSemaphore = true,
+      .subgroupBroadcastDynamicId = true,
 
       .globalPriorityQuery = true,
    };

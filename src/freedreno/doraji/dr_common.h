@@ -49,7 +49,7 @@ dr_api_version(unsigned chip)
 {
    switch (chip) {
    case 3:
-      return VK_MAKE_API_VERSION(0, 1, 1, VK_HEADER_VERSION);
+      return VK_MAKE_API_VERSION(0, 1, 2, VK_HEADER_VERSION);
    case 4:
       break;
    case 5:
@@ -61,14 +61,14 @@ dr_api_version(unsigned chip)
 /* The version of the conformance tests of the API of a generation, not one it
  * was submitted with. The tests know those of their own time alone
  * (dEQP-VK.api.driver_properties.conformance_version): the ones of Android 12
- * 1.1.6.3 and no 1.4, the current ones 1.4.3.0 and later.
+ * 1.2.6.2 and no 1.4, the current ones 1.4.3.0 and later.
  */
 static inline VkConformanceVersion
 dr_conformance_version(unsigned chip)
 {
    switch (chip) {
    case 3:
-      return (VkConformanceVersion) { 1, 1, 6, 3 };
+      return (VkConformanceVersion) { 1, 2, 6, 2 };
    case 4:
       break;
    case 5:

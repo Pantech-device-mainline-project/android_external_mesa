@@ -611,7 +611,6 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
                         .offset_vec4 * 4 + storage_dw + ms_dw);
    }
    if (a3xx) {
-      NIR_PASS(_, nir, dr_a3xx_nir_lower_global);
       if (shader->ms_sizes) {
          NIR_PASS(_, nir, dr_a3xx_nir_lower_tex_ms,
                   const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
@@ -630,6 +629,8 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
             nir_address_format_64bit_global_32bit_offset);
    NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_global,
             nir_address_format_64bit_global_32bit_offset);
+   if (a3xx)
+      NIR_PASS(_, nir, dr_a3xx_nir_lower_global);
 
    if (nir->info.stage == MESA_SHADER_COMPUTE) {
       NIR_PASS(_, nir, nir_lower_vars_to_explicit_types, nir_var_mem_shared,

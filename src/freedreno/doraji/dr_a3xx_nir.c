@@ -322,14 +322,48 @@ dr_a3xx_nir_check_ubos(nir_shader *nir, uint32_t size_dword)
                                      nir_metadata_control_flow, &size_dword);
 }
 
-/* The addresses of 64 bits vk_meta has, to those of 32 bits */
+/* The addresses of 64 bits vk_meta and the applications have, to those of 32
+ * bits
+ */
 static bool
 lower_global(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
    unsigned addr_src;
 
+   /* the address and the offset as one */
+   if (intr->intrinsic == nir_intrinsic_load_global_offset ||
+       intr->intrinsic == nir_intrinsic_store_global_offset) {
+      const bool load = intr->intrinsic == nir_intrinsic_load_global_offset;
+
+      b->cursor = nir_before_instr(&intr->instr);
+      assert(nir_intrinsic_base(intr) == 0);
+      nir_def *addr =
+         nir_iadd(b, nir_u2u32(b, intr->src[load ? 0 : 1].ssa),
+                  nir_ishl_imm(b, nir_u2u32(b, intr->src[load ? 1 : 2].ssa),
+                               nir_intrinsic_offset_shift(intr)));
+      if (load) {
+         nir_def_replace(
+            &intr->def,
+            nir_load_global(b, intr->def.num_components, intr->def.bit_size,
+                            addr, .access = nir_intrinsic_access(intr),
+                            .align_mul = nir_intrinsic_align_mul(intr),
+                            .align_offset = nir_intrinsic_align_offset(intr)));
+      } else {
+         nir_store_global(b, intr->src[0].ssa, addr,
+                          .write_mask = nir_intrinsic_write_mask(intr),
+                          .access = nir_intrinsic_access(intr),
+                          .align_mul = nir_intrinsic_align_mul(intr),
+                          .align_offset = nir_intrinsic_align_offset(intr));
+         nir_instr_remove(&intr->instr);
+      }
+      return true;
+   }
+
    switch (intr->intrinsic) {
    case nir_intrinsic_load_global:
+   case nir_intrinsic_load_global_constant:
+   case nir_intrinsic_global_atomic:
+   case nir_intrinsic_global_atomic_swap:
       addr_src = 0;
       break;
    case nir_intrinsic_store_global:
@@ -339,6 +373,8 @@ lower_global(nir_builder *b, nir_intrinsic_instr *intr, void *data)
       return false;
    }
 
+   if (intr->intrinsic == nir_intrinsic_load_global_constant)
+      intr->intrinsic = nir_intrinsic_load_global;
    if (nir_src_bit_size(intr->src[addr_src]) == 32)
       return false;
 
