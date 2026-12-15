@@ -1286,27 +1286,29 @@ ir3_nir_post_finalize(struct ir3_shader *shader)
             .filter_data = compiler,
       };
 
+      /* Adreno 3xx and 5xx have no way to tell the invocations of a wave
+       * apart: each is a subgroup of its own.
+       */
+      const bool subgroups_of_one = compiler->gen == 3 || compiler->gen == 5;
+
       if (!(mesa_shader_stage_is_compute(s->info.stage) ||
             compiler->info->props.has_getfiberid) ||
-          compiler->gen == 5) {
+          subgroups_of_one) {
          options.subgroup_size = 1;
-         if (compiler->gen == 5)
+         if (subgroups_of_one)
             options.ballot_components = 1;
          options.lower_vote_trivial = true;
       }
 
       OPT(s, nir_opt_uniform_subgroup, &options);
-      /* Adreno 5xx has no way to tell the invocations of a wave apart: each
-       * is a subgroup of its own.
-       */
-      if (compiler->gen == 5)
+      if (subgroups_of_one)
          OPT(s, ir3_nir_lower_subgroups_of_one);
 
       OPT(s, nir_lower_subgroups, &options);
       /* and what nir_lower_subgroups made of the scans (the invocation
        * index of the subgroup masks)
        */
-      if (compiler->gen == 5)
+      if (subgroups_of_one)
          OPT(s, ir3_nir_lower_subgroups_of_one);
       OPT(s, ir3_nir_lower_shuffle, shader);
    }
