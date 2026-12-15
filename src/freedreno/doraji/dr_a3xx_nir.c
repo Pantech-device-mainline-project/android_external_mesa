@@ -355,8 +355,8 @@ dr_a3xx_nir_lower_global(nir_shader *nir)
                                      nir_metadata_control_flow, NULL);
 }
 
-/* The instance of the VFD has VFD_INSTANCEID_OFFSET in it, which the instanced
- * attributes need: without it, as from a4xx on
+/* The instance of the VFD has VFD_INSTANCEID_OFFSET in it: without it, as from
+ * a4xx on
  */
 static bool
 lower_instance_id(nir_builder *b, nir_intrinsic_instr *intr, void *data)

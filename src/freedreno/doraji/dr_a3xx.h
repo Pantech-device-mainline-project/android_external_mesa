@@ -104,10 +104,16 @@ struct dr_a3xx_draw_ib {
    uint32_t index_bytes;
 };
 
-/* what the shader that writes them is given */
+/* what the shader that writes them is given: before each is a CP_TYPE0 of
+ * three dwords for each VFD_FETCH of an instanced attribute
+ */
 struct dr_a3xx_patch_draw {
    uint32_t src;
    uint32_t ib;
+   uint32_t ib_stride;
+   uint32_t fetch_iova; /* struct dr_a3xx_fetch */
+   uint32_t fetch_count;
+   uint32_t zero_iova;
    uint32_t initiator;
    uint32_t index_iova;
    uint32_t index_size;

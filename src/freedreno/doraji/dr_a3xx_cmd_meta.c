@@ -219,8 +219,10 @@ build_patch_draw(bool indexed)
 
    nir_def *chunk = nir_channel(b, nir_load_global_invocation_id(b, 32), 0);
    nir_def *ib = nir_iadd(b, PUSH(ib),
-                          nir_imul_imm(b, chunk,
-                                       sizeof(struct dr_a3xx_draw_ib)));
+                          nir_imul(b, chunk, PUSH(ib_stride)));
+   nir_def *fetch_count = PUSH(fetch_count);
+   nir_def *fetches = ib;
+   ib = nir_iadd(b, ib, nir_imul_imm(b, fetch_count, 12));
    nir_def *done = nir_imul_imm(b, chunk, DR_A3XX_DRAW_INSTANCES);
    nir_def *none = nir_ior(b, nir_ieq_imm(b, count, 0),
                            nir_uge(b, done, instances));
@@ -235,6 +237,42 @@ build_patch_draw(bool indexed)
                  nir_imm_int(b, pm4_pkt0_hdr(REG_A3XX_VFD_INDEX_MIN, 4))));
    first_instance = nir_iadd(b, first_instance, done);
    STORE(first_instance, first_instance);
+
+   /* the instanced attributes from that instance on, zero past the buffer */
+   nir_variable *var =
+      nir_local_variable_create(b->impl, glsl_uint_type(), "i");
+   nir_store_var(b, var, nir_imm_int(b, 0), 0x1);
+   nir_push_loop(b);
+   {
+      nir_def *i = nir_load_var(b, var);
+      nir_break_if(b, nir_uge(b, i, fetch_count));
+
+      nir_def *fetch = nir_load_global(
+         b, 4, 32,
+         nir_iadd(b, PUSH(fetch_iova),
+                  nir_imul_imm(b, i, sizeof(struct dr_a3xx_fetch))),
+         .align_mul = 4);
+      nir_def *instr_0 = nir_channel(b, fetch, 0);
+      nir_def *past =
+         nir_ult(b, nir_channel(b, fetch, 3), first_instance);
+
+      instr_0 = nir_bcsel(
+         b, past,
+         nir_iand_imm(b, instr_0,
+                      (uint32_t)~A3XX_VFD_FETCH_INSTR_0_BUFSTRIDE__MASK),
+         instr_0);
+      nir_def *iova = nir_bcsel(
+         b, past, PUSH(zero_iova),
+         nir_iadd(b, nir_channel(b, fetch, 1),
+                  nir_imul(b, first_instance, nir_channel(b, fetch, 2))));
+      nir_store_global(
+         b, nir_vec2(b, instr_0, iova),
+         nir_iadd_imm(b, nir_iadd(b, fetches, nir_imul_imm(b, i, 12)), 4),
+         .align_mul = 4);
+      nir_store_var(b, var, nir_iadd_imm(b, i, 1), 0x1);
+   }
+   nir_pop_loop(b, NULL);
+
    STORE(vertex_base, vertex_base);
    STORE(params[IR3_DP_VS(vtxid_base)], vertex_base);
    STORE(params[IR3_DP_VS(instid_base)], first_instance);

@@ -109,6 +109,15 @@ struct dr_vertex_buffer {
    uint64_t size;
 };
 
+#define DR_A3XX_MAX_FETCH 16
+
+struct dr_a3xx_fetch {
+   uint32_t instr_0; /* VFD_FETCH_INSTR_0 */
+   uint32_t iova;
+   uint32_t stride;
+   uint32_t last; /* the last instance in the buffer */
+};
+
 struct dr_cmd_state {
    uint32_t dirty;
 
@@ -138,6 +147,12 @@ struct dr_cmd_state {
    uint32_t index_bytes; /* of one index */
    /* a3xx: the last vertex the bound buffers have all of */
    uint32_t max_vertex;
+   /* a3xx: the instanced attributes by their VFD_FETCH, and the instance
+    * these are set for: the hardware counts from zero in each draw
+    */
+   uint32_t instanced;
+   uint32_t fetch_instance;
+   struct dr_a3xx_fetch fetch[DR_A3XX_MAX_FETCH];
    /* what the state of the draws was last written for */
    bool indexed;
 
