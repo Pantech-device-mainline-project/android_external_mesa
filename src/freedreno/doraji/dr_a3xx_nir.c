@@ -1518,7 +1518,16 @@ lower_folded_id(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 
 /* A row of invocations fills its quads by half: twice the threads, and a
  * barrier needs room for the registers of all of them.  Have it 2 wide, the
- * ids computed from there.  After nir_lower_compute_system_values().
+ * ids computed from there.
+ *
+ * And of a multiple of 16 quads, the invocations past those of the workgroup
+ * with nothing to do: HLSQ may never finish a later draw, of any process,
+ * unless each SP got a multiple of 16. Which SP gets a workgroup depends on
+ * which is done first, so that it can't be made up for after the dispatch. The
+ * rule was found by trying sizes; a quad is 4 invocations there whatever the
+ * shape of the workgroup, unlike in dr_a3xx_wg_quads().
+ *
+ * After nir_lower_compute_system_values().
  */
 bool
 dr_a3xx_nir_fold_workgroup(nir_shader *nir)
@@ -1528,14 +1537,32 @@ dr_a3xx_nir_fold_workgroup(nir_shader *nir)
    memcpy(size, nir->info.workgroup_size, sizeof(size));
 
    const uint32_t count = size[0] * size[1] * size[2];
-   if (nir->info.workgroup_size_variable || count % 2 ||
-       dr_a3xx_wg_quads(size) <= DIV_ROUND_UP(count, 4))
+   const uint32_t hw_count = align(count, 16 * 4);
+   if (nir->info.workgroup_size_variable ||
+       (count == hw_count &&
+        dr_a3xx_wg_quads(size) <= DIV_ROUND_UP(count, 4)))
       return false;
 
    nir_shader_intrinsics_pass(nir, lower_folded_id, nir_metadata_control_flow,
                               size);
    nir->info.workgroup_size[0] = 2;
-   nir->info.workgroup_size[1] = count / 2;
+   nir->info.workgroup_size[1] = hw_count / 2;
    nir->info.workgroup_size[2] = 1;
+
+   if (count < hw_count) {
+      nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+      nir_cf_list body;
+
+      nir_cf_extract(&body, nir_before_impl(impl), nir_after_impl(impl));
+
+      nir_builder b = nir_builder_at(nir_before_impl(impl));
+      nir_def *hw = nir_load_local_invocation_id(&b);
+      nir_def *index = nir_iadd(&b, nir_channel(&b, hw, 0),
+                                nir_ishl_imm(&b, nir_channel(&b, hw, 1), 1));
+      nir_push_if(&b, nir_ult_imm(&b, index, count));
+      nir_cf_reinsert(&body, b.cursor);
+      nir_pop_if(&b, NULL);
+      nir_progress(true, impl, nir_metadata_none);
+   }
    return true;
 }
