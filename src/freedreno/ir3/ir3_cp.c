@@ -115,6 +115,15 @@ combine_flags(unsigned *dstflags, struct ir3_instruction *src)
       *dstflags &= ~IR3_REG_SABS;
 }
 
+/* The compute shaders of a3xx do not read a constant of 32 bits as a half
+ * float, as those of the draws do.
+ */
+static bool
+has_half_consts(const struct ir3_cp_ctx *ctx)
+{
+   return ctx->so->compiler->gen != 3 || ctx->so->type != MESA_SHADER_COMPUTE;
+}
+
 /* Tries lowering an immediate register argument to a const buffer access by
  * adding to the list of immediates to be pushed to the const buffer when
  * switching to this shader.
@@ -133,6 +142,9 @@ lower_immed(struct ir3_cp_ctx *ctx, struct ir3_instruction *instr, unsigned n,
    new_flags |= IR3_REG_CONST;
 
    if (!ir3_valid_flags(instr, n, new_flags & ~IR3_REG_SRC_MODS))
+      return false;
+
+   if ((new_flags & IR3_REG_HALF) && !has_half_consts(ctx))
       return false;
 
    reg = ir3_reg_clone(ctx->shader, reg);
@@ -431,6 +443,8 @@ reg_cp(struct ir3_cp_ctx *ctx, struct ir3_instruction *instr,
                if (instr->opc == OPC_MOV && !type_float(instr->cat1.src_type))
                   return false;
                if (!is_cat2_float(instr->opc) && !is_cat3_float(instr->opc))
+                  return false;
+               if (!has_half_consts(ctx))
                   return false;
             } else if (src->cat1.dst_type == TYPE_U16 ||
                        src->cat1.dst_type == TYPE_S16) {
