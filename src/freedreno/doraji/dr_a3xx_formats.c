@@ -464,7 +464,8 @@ dr_a3xx_get_format_features(enum pipe_format format,
        !(util_format_is_srgb(format) && desc->nr_channels < 3)) {
       *optimal |= VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT |
                   VK_FORMAT_FEATURE_2_BLIT_DST_BIT;
-      if (!integer)
+      /* the alpha of a snorm target is blended with as if it was of unorm */
+      if (!integer && !util_format_is_snorm(format))
          *optimal |= VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BLEND_BIT;
    }
 
