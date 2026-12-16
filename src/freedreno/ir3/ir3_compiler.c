@@ -432,6 +432,13 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
    if (compiler->gen >= 5 || compiler->gen == 3)
       compiler->nir_options.lower_device_index_to_zero = true;
 
+   /* bfrev and cbits are of a4xx: they give 0 */
+   if (compiler->gen == 3) {
+      compiler->nir_options.lower_find_lsb = true;
+      compiler->nir_options.lower_bit_count = true;
+      compiler->nir_options.lower_bitfield_reverse = true;
+   }
+
    if (compiler->gen >= 6) {
       compiler->nir_options.force_indirect_unrolling = nir_var_all,
       compiler->nir_options.lower_device_index_to_zero = true;

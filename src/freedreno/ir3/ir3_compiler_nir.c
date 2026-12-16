@@ -1088,6 +1088,15 @@ emit_alu(struct ir3_context *ctx, nir_alu_instr *alu)
       dst = ir3_CLZ_B_rpt(b, dst_sz, src[0], 0);
       break;
    case nir_op_ifind_msb_rev:
+      if (ctx->compiler->gen == 3) {
+         /* its clz.s does not count the bit of the sign */
+         struct ir3_instruction_rpt sign = ir3_ASHR_B_rpt(
+            b, dst_sz, src[0], 0,
+            create_immed_shared_rpt(b, dst_sz, 31, use_shared), 0);
+         dst = ir3_CLZ_B_rpt(b, dst_sz,
+                             ir3_XOR_B_rpt(b, dst_sz, src[0], 0, sign, 0), 0);
+         break;
+      }
       dst = ir3_CLZ_S_rpt(b, dst_sz, src[0], 0);
       break;
    case nir_op_find_lsb:
