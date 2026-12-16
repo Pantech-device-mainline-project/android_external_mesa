@@ -214,6 +214,10 @@ dr_a3xx_dispatch(struct dr_cmd_buffer *cmd, const uint32_t base[3],
    const bool buffer = v->instrlen <= 128;
    const uint32_t instrlen = buffer ? v->instrlen : 256;
 
+   /* CP_RUN_OPENCL hangs after constants loaded from memory that no draw used */
+   dr_cs_pkt3(cs, CP_EVENT_WRITE, 1);
+   dr_cs_emit(cs, HLSQ_FLUSH);
+
    /* The first dispatch after draws hangs unless a context register is written
     * and waited for before the compute mode is turned on.
     */
