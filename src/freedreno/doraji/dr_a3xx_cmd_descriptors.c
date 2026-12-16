@@ -101,6 +101,8 @@ dr_a3xx_emit_ubo_ranges(struct dr_cmd_buffer *cmd,
                              (size - in_buffer) / 4, NULL);
       }
       if (in_buffer) {
+         /* hangs now and then otherwise, after a draw and HLSQ_FLUSH */
+         dr_a3xx_wfi(cs);
          dr_cs_pkt3(cs, CP_LOAD_STATE, 2);
          dr_cs_emit(cs, CP_LOAD_STATE_0_DST_OFF(range->offset / 8) |
                         CP_LOAD_STATE_0_STATE_SRC(SS_INDIRECT) |
