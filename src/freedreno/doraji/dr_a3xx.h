@@ -314,6 +314,7 @@ enum {
    DR_A3XX_CLAMP_DW,
 };
 
+bool dr_a3xx_nir_drop_early_depth(struct nir_shader *nir);
 void dr_a3xx_nir_write_z(struct nir_shader *nir);
 void dr_a3xx_nir_clamp_depth(struct nir_shader *nir, uint32_t dword);
 bool dr_a3xx_nir_lower_tex_buf(struct nir_shader *nir);

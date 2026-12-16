@@ -1056,6 +1056,9 @@ dr_a3xx_emit_depth_stencil(struct dr_cmd_buffer *cmd,
    const struct vk_stencil_test_face_state *faces[2] = {
       &dyn->ds.stencil.front, &dyn->ds.stencil.back,
    };
+   const bool late_z =
+      fs->no_earlyz || (!fs->fs.early_fragment_tests &&
+                        (fs->writes_pos || fs->has_kill));
    struct dr_cs *cs = &cmd->cs;
 
    /* VkCompareOp is in the order of adreno_compare_func */
@@ -1068,8 +1071,7 @@ dr_a3xx_emit_depth_stencil(struct dr_cmd_buffer *cmd,
               COND(dyn->rs.depth_clamp_enable,
                    A3XX_RB_DEPTH_CONTROL_Z_CLAMP_ENABLE) |
               COND(fs->writes_pos, A3XX_RB_DEPTH_CONTROL_FRAG_WRITES_Z) |
-              COND(fs->writes_pos || fs->no_earlyz || fs->has_kill,
-                   A3XX_RB_DEPTH_CONTROL_EARLY_Z_DISABLE));
+              COND(late_z, A3XX_RB_DEPTH_CONTROL_EARLY_Z_DISABLE));
 
    /* as is VkStencilOp in that of adreno_stencil_op */
    dr_cs_reg0(cs, REG_A3XX_RB_STENCIL_CONTROL,

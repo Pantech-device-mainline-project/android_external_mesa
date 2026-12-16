@@ -672,6 +672,8 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
       shader->shared_atomics = a3xx && dr_a3xx_nir_has_shared_atomics(nir);
    }
 
+   if (a3xx && nir->info.stage == MESA_SHADER_FRAGMENT)
+      NIR_PASS(_, nir, dr_a3xx_nir_drop_early_depth);
    if (shader->clamps_depth) {
       dr_a3xx_nir_clamp_depth(
          nir, const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]

@@ -1379,6 +1379,31 @@ dr_a3xx_nir_write_z(nir_shader *nir)
    nir_progress(true, impl, nir_metadata_control_flow);
 }
 
+/* With early_fragment_tests the depth of the shader is ignored, and the GPU
+ * hangs when it comes after the tests.
+ */
+bool
+dr_a3xx_nir_drop_early_depth(nir_shader *nir)
+{
+   bool progress = false;
+
+   if (!nir->info.fs.early_fragment_tests)
+      return false;
+
+   nir_foreach_shader_out_variable_safe(var, nir) {
+      if (var->data.location == FRAG_RESULT_DEPTH ||
+          var->data.location == FRAG_RESULT_STENCIL) {
+         var->data.mode = nir_var_shader_temp;
+         var->data.location = 0;
+         progress = true;
+      }
+   }
+   if (progress)
+      nir_fixup_deref_modes(nir);
+
+   return progress;
+}
+
 static bool
 lower_frag_coord_z(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
