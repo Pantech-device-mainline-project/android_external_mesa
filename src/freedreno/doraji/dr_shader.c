@@ -578,12 +578,15 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
       (cstate->sample_shading || shader->clamps_depth ||
        dr_a3xx_nir_per_sample(nir));
    shader->ms_sizes = a3xx && dr_a3xx_nir_has_tex_ms(nir);
+   shader->tex_lods = a3xx && dr_a3xx_nir_has_tex_lod(nir);
    const uint32_t ms_draw_dw =
       (shader->ms_window ? 2 : 0) + (shader->ms_sample ? 3 : 0) +
       (shader->clamps_depth ? DR_A3XX_CLAMP_DW : 0);
-   const uint32_t ms_dw =
-      ms_draw_dw +
+   const uint32_t lods_dw = ms_draw_dw +
       (shader->ms_sizes ? shader->slots.count[DR_SLOT_TEX] : 0);
+   const uint32_t ms_dw =
+      lods_dw + (shader->tex_lods ? shader->slots.count[DR_SLOT_TEX] +
+                                    shader->slots.count[DR_SLOT_SAMP] * 2 : 0);
    if (a3xx && (storage_dw || ms_dw || check_ubos)) {
       const uint32_t ubos = check_ubos ? shader->slots.count[DR_SLOT_UBO] : 0;
       ir3_const_alloc(&const_allocs, IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET,
@@ -616,8 +619,23 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
                   const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
                            .offset_vec4 * 4 + storage_dw + ms_draw_dw);
       }
+      if (shader->tex_lods) {
+         const uint32_t dword =
+            const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
+                  .offset_vec4 * 4 + storage_dw + lods_dw;
+         const struct dr_a3xx_lod_consts consts = {
+            .tex_dword = dword,
+            .samp_dword = dword + shader->slots.count[DR_SLOT_TEX],
+         };
+         NIR_PASS(_, nir, dr_a3xx_nir_lower_tex_lod, &consts);
+      }
       NIR_PASS(_, nir, dr_a3xx_nir_lower_gather);
       NIR_PASS(_, nir, dr_a3xx_nir_lower_tex_buf);
+      /* after those of the shader, see dr_a3xx_emit_textures() */
+      if (shader->slots.count[DR_SLOT_SAMP] < DR_A3XX_MAX_TEX) {
+         NIR_PASS(_, nir, dr_a3xx_nir_lower_fetch_sampler,
+                  shader->slots.count[DR_SLOT_SAMP]);
+      }
       if (info->stage == MESA_SHADER_VERTEX)
          NIR_PASS(_, nir, dr_a3xx_nir_lower_instance_id);
    }
@@ -819,6 +837,7 @@ dr_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
    blob_write_uint8(blob, shader->ms_sample);
    blob_write_uint8(blob, shader->clamps_depth);
    blob_write_uint8(blob, shader->ms_sizes);
+   blob_write_uint8(blob, shader->tex_lods);
    dr_variant_write(blob, shader->variant);
    blob_write_uint8(blob, shader->clip_fs != NULL);
    if (shader->clip_fs)
@@ -852,6 +871,7 @@ dr_shader_deserialize(struct vk_device *vk_dev, struct blob_reader *blob,
    shader->ms_sample = blob_read_uint8(blob);
    shader->clamps_depth = blob_read_uint8(blob);
    shader->ms_sizes = blob_read_uint8(blob);
+   shader->tex_lods = blob_read_uint8(blob);
    if (!blob->overrun)
       shader->variant = dr_variant_read(blob, dev->pdev->compiler);
 

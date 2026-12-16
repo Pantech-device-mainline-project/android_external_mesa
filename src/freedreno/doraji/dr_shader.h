@@ -138,6 +138,8 @@ struct dr_shader {
    bool clamps_depth;
    /* a shader of a3xx that reads samples: the sizes of its textures are too */
    bool ms_sizes;
+   /* a3xx: the shader queries the levels of its textures */
+   bool tex_lods;
 
    /* a vertex shader of a3xx with clip distances or the depth clamped and no
     * fragment shader: the one that does it

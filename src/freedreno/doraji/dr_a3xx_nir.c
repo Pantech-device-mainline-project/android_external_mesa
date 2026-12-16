@@ -687,20 +687,182 @@ dr_a3xx_nir_lower_tex_ms(nir_shader *nir, uint32_t size_dword)
                               &size_dword);
 }
 
-bool
-dr_a3xx_nir_has_tex_ms(nir_shader *nir)
+static bool
+has_tex(nir_shader *nir, bool (*is)(const nir_tex_instr *tex))
 {
    nir_foreach_function_impl(impl, nir) {
       nir_foreach_block(block, impl) {
          nir_foreach_instr(instr, block) {
             if (instr->type == nir_instr_type_tex &&
-                is_tex_ms(nir_instr_as_tex(instr)))
+                is(nir_instr_as_tex(instr)))
                return true;
          }
       }
    }
 
    return false;
+}
+
+bool
+dr_a3xx_nir_has_tex_ms(nir_shader *nir)
+{
+   return has_tex(nir, is_tex_ms);
+}
+
+static bool
+is_tex_lod(const nir_tex_instr *tex)
+{
+   return tex->op == nir_texop_lod;
+}
+
+bool
+dr_a3xx_nir_has_tex_lod(nir_shader *nir)
+{
+   return has_tex(nir, is_tex_lod);
+}
+
+static nir_def *
+load_lod_const(nir_builder *b, const nir_tex_instr *tex,
+               nir_tex_src_type type, uint32_t index, uint32_t dwords,
+               uint32_t base)
+{
+   const int offset = nir_tex_instr_src_index(tex, type);
+
+   return nir_load_const_ir3(
+      b, 1, 32,
+      offset >= 0 ? nir_imul_imm(b, nir_u2u32(b, tex->src[offset].src.ssa),
+                                 dwords)
+                  : nir_imm_int(b, 0),
+      .base = base + index * dwords);
+}
+
+/* a3xx has no getlod: from the derivatives, and what the sampler and the
+ * texture have, see dr_a3xx_emit_buffers()
+ */
+static bool
+lower_tex_lod(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   const struct dr_a3xx_lod_consts *consts = data;
+
+   if (!is_tex_lod(tex))
+      return false;
+
+   b->cursor = nir_before_instr(&tex->instr);
+
+   const int c = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+   const bool cube = tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
+   const uint32_t dims =
+      glsl_get_sampler_dim_coordinate_components(tex->sampler_dim);
+   nir_def *coord = nir_trim_vector(b, nir_f2f32(b, tex->src[c].src.ssa), dims);
+   nir_def *dx = nir_ddx(b, coord), *dy = nir_ddy(b, coord);
+
+   const int t = nir_tex_instr_src_index(tex, nir_tex_src_texture_offset);
+   nir_tex_instr *txs = nir_tex_instr_create(b->shader, 1 + (t >= 0));
+   txs->op = nir_texop_txs;
+   txs->sampler_dim = tex->sampler_dim;
+   txs->dest_type = nir_type_int32;
+   txs->texture_index = tex->texture_index;
+   txs->src[0] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(b, 0));
+   if (t >= 0) {
+      txs->src[1] = nir_tex_src_for_ssa(nir_tex_src_texture_offset,
+                                        tex->src[t].src.ssa);
+   }
+   nir_def_init(&txs->instr, &txs->def, nir_tex_instr_dest_size(txs), 32);
+   nir_builder_instr_insert(b, &txs->instr);
+   nir_def *size = nir_i2f32(b, &txs->def);
+
+   if (cube) {
+      /* the derivatives of s / |m| and t / |m|, of which half is the face */
+      nir_def *a = nir_fabs(b, coord);
+      nir_def *ax = nir_channel(b, a, 0), *ay = nir_channel(b, a, 1);
+      nir_def *az = nir_channel(b, a, 2);
+      nir_def *z = nir_iand(b, nir_fge(b, az, ax), nir_fge(b, az, ay));
+      nir_def *y = nir_fge(b, ay, ax);
+      nir_def *d[2] = { dx, dy }, *v[3] = { coord, dx, dy }, *st[3], *m[3];
+
+      for (uint32_t i = 0; i < 3; i++) {
+         nir_def *vx = nir_channel(b, v[i], 0), *vy = nir_channel(b, v[i], 1);
+         nir_def *vz = nir_channel(b, v[i], 2);
+         st[i] = nir_bcsel(b, z, nir_vec2(b, vx, vy),
+                           nir_bcsel(b, y, nir_vec2(b, vx, vz),
+                                     nir_vec2(b, vy, vz)));
+         m[i] = nir_bcsel(b, z, vz, nir_bcsel(b, y, vy, vx));
+      }
+      nir_def *rcp = nir_frcp(b, m[0]);
+      nir_def *at = nir_fmul(b, st[0], rcp);
+      for (uint32_t i = 0; i < 2; i++) {
+         d[i] = nir_fmul(b, nir_fsub(b, st[i + 1], nir_fmul(b, at, m[i + 1])),
+                         nir_fmul_imm(b, rcp, 0.5f));
+      }
+      dx = d[0];
+      dy = d[1];
+   } else {
+      size = nir_trim_vector(b, size, dims);
+   }
+
+   dx = nir_fmul(b, dx, size);
+   dy = nir_fmul(b, dy, size);
+   nir_def *lod = nir_fmul_imm(
+      b, nir_flog2(b, nir_fmax(b, nir_fdot(b, dx, dx), nir_fdot(b, dy, dy))),
+      0.5f);
+
+   /* A3XX_TEX_SAMP_0, A3XX_TEX_SAMP_1 and the last level */
+   nir_def *samp[2];
+   for (uint32_t i = 0; i < 2; i++)
+      samp[i] = load_lod_const(b, tex, nir_tex_src_sampler_offset,
+                               tex->sampler_index, 2, consts->samp_dword + i);
+   nir_def *last = load_lod_const(b, tex, nir_tex_src_texture_offset,
+                                  tex->texture_index, 1, consts->tex_dword);
+
+   nir_def *bias = nir_ishr_imm(b, nir_ishl_imm(b, samp[1], 21), 21);
+   nir_def *min = nir_ushr_imm(b, samp[1], A3XX_TEX_SAMP_1_MIN_LOD__SHIFT);
+   nir_def *max = nir_ushr_imm(
+      b, nir_iand_imm(b, samp[1], A3XX_TEX_SAMP_1_MAX_LOD__MASK),
+      A3XX_TEX_SAMP_1_MAX_LOD__SHIFT);
+   lod = nir_fadd(b, lod, nir_fmul_imm(b, nir_i2f32(b, bias), 1.0f / 64.0f));
+
+   nir_def *level = nir_fmax(b, lod, nir_fmul_imm(b, nir_u2f32(b, min),
+                                                  1.0f / 64.0f));
+   level = nir_fmin(b, level, nir_fmul_imm(b, nir_u2f32(b, max), 1.0f / 64.0f));
+   level = nir_fmin(b, nir_fmax(b, level, nir_imm_float(b, 0.0f)),
+                    nir_u2f32(b, last));
+   nir_def *linear = nir_ine_imm(
+      b, nir_iand_imm(b, samp[0], A3XX_TEX_SAMP_0_MIPFILTER_LINEAR), 0);
+   level = nir_bcsel(b, linear, level,
+                     nir_fadd_imm(b, nir_fceil(b, nir_fadd_imm(b, level, 0.5f)),
+                                  -1.0f));
+
+   nir_def_replace(&tex->def,
+                   nir_f2fN(b, nir_vec2(b, level, lod), tex->def.bit_size));
+   return true;
+}
+
+bool
+dr_a3xx_nir_lower_tex_lod(nir_shader *nir,
+                          const struct dr_a3xx_lod_consts *consts)
+{
+   return nir_shader_tex_pass(nir, lower_tex_lod, nir_metadata_control_flow,
+                              (void *)consts);
+}
+
+static bool
+lower_fetch_sampler(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   if (tex->op != nir_texop_txf)
+      return false;
+
+   nir_steal_tex_src(tex, nir_tex_src_sampler_offset);
+   tex->sampler_index = *(const uint32_t *)data;
+   tex->sampler_non_uniform = false;
+   return true;
+}
+
+/* The levels of a fetch are those the sampler has: one of its own, with all */
+bool
+dr_a3xx_nir_lower_fetch_sampler(nir_shader *nir, uint32_t sampler)
+{
+   return nir_shader_tex_pass(nir, lower_fetch_sampler,
+                              nir_metadata_control_flow, &sampler);
 }
 
 /* The texels of the buffer of a texture */

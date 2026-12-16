@@ -161,7 +161,7 @@ dr_a3xx_emit_buffers(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
    const uint32_t images = shader->slots.count[DR_SLOT_IMAGE];
    uint32_t table[align(DR_MAX_SSBOS * DR_A3XX_SSBO_DW +
                         DR_MAX_IMAGES * DR_A3XX_IMAGE_DW + 5 + DR_A3XX_CLAMP_DW +
-                        DR_A3XX_MAX_TEX +
+                        DR_A3XX_MAX_TEX * 4 +
                         DR_MAX_UBOS, 4)];
 
    if (!alloc->size_vec4)
@@ -220,6 +220,25 @@ dr_a3xx_emit_buffers(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
             next[i] = desc->view[DR_A3XX_VIEW_MS_SIZE];
       }
       next += count;
+   }
+   if (shader->tex_lods) {
+      const uint32_t count = shader->slots.count[DR_SLOT_TEX];
+      const uint32_t samplers = shader->slots.count[DR_SLOT_SAMP];
+      for (uint32_t i = 0; i < MIN2(count, DR_A3XX_MAX_TEX); i++) {
+         const struct dr_image_desc *desc =
+            dr_slot_desc(ds, &shader->slots.tex[i]);
+         if (desc)
+            next[i] = (desc->view[0] & A3XX_TEX_CONST_0_MIPLVLS__MASK) >>
+                      A3XX_TEX_CONST_0_MIPLVLS__SHIFT;
+      }
+      next += count;
+      for (uint32_t i = 0; i < MIN2(samplers, DR_A3XX_MAX_TEX); i++) {
+         const struct dr_sampler_desc *desc =
+            dr_slot_desc(ds, &shader->slots.samp[i]);
+         if (desc)
+            memcpy(&next[i * 2], desc->samp, 8);
+      }
+      next += samplers * 2;
    }
    /* those of a shader that checks them: without, no place for them */
    for (uint32_t i = 0; i < shader->slots.count[DR_SLOT_UBO]; i++) {
@@ -370,12 +389,15 @@ dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
    struct dr_cs *cs = &cmd->cs;
    bool border = false;
 
-   if (num_samp) {
-      dr_cs_pkt3(cs, CP_LOAD_STATE, 2 + num_samp * 2);
+   /* one more for the fetches, if there is room */
+   const uint32_t all_samp =
+      num_tex ? MIN2(num_samp + 1, DR_A3XX_MAX_TEX) : num_samp;
+   if (all_samp) {
+      dr_cs_pkt3(cs, CP_LOAD_STATE, 2 + all_samp * 2);
       dr_cs_emit(cs, CP_LOAD_STATE_0_DST_OFF(off) |
                      CP_LOAD_STATE_0_STATE_SRC(SS_DIRECT) |
                      CP_LOAD_STATE_0_STATE_BLOCK(sb) |
-                     CP_LOAD_STATE_0_NUM_UNIT(num_samp));
+                     CP_LOAD_STATE_0_NUM_UNIT(all_samp));
       dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_SHADER));
       for (uint32_t i = 0; i < num_samp; i++) {
          const struct dr_sampler_desc *desc = dr_slot_desc(ds, &map->samp[i]);
@@ -384,6 +406,10 @@ dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
          dr_cs_emit(cs, desc->samp[0]);
          dr_cs_emit(cs, desc->samp[1]);
          border |= desc->bcolor_formatless;
+      }
+      if (all_samp > num_samp) {
+         dr_cs_emit(cs, 0);
+         dr_cs_emit(cs, A3XX_TEX_SAMP_1_MAX_LOD(1023.0f / 64.0f));
       }
    }
 

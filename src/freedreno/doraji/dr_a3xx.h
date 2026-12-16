@@ -270,6 +270,17 @@ bool dr_a3xx_nir_lower_instance_id(struct nir_shader *nir);
 bool dr_a3xx_nir_lower_gather(struct nir_shader *nir);
 bool dr_a3xx_nir_lower_tex_ms(struct nir_shader *nir, uint32_t size_dword);
 bool dr_a3xx_nir_has_tex_ms(struct nir_shader *nir);
+/* the constants of the last level of each texture, and of A3XX_TEX_SAMP_0 and
+ * A3XX_TEX_SAMP_1 of each sampler
+ */
+struct dr_a3xx_lod_consts {
+   uint32_t tex_dword;
+   uint32_t samp_dword;
+};
+bool dr_a3xx_nir_lower_fetch_sampler(struct nir_shader *nir, uint32_t sampler);
+bool dr_a3xx_nir_has_tex_lod(struct nir_shader *nir);
+bool dr_a3xx_nir_lower_tex_lod(struct nir_shader *nir,
+                               const struct dr_a3xx_lod_consts *consts);
 
 struct dr_a3xx_sample_options {
    /* of a pipeline with samples */
