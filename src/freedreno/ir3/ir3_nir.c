@@ -935,6 +935,8 @@ ir3_finalize_nir(struct ir3_compiler *compiler,
    } else {
       /* a3xx just needs to avoid sam.p for 3d tex */
       tex_options.lower_txp = (1 << GLSL_SAMPLER_DIM_3D);
+      /* the coordinates are of level 0, the offsets would be too */
+      tex_options.lower_txf_offset = true;
    }
 
    if (ir3_shader_debug & IR3_DBG_DISASM) {
