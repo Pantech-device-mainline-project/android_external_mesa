@@ -26,7 +26,7 @@
  */
 
 /* What the draws need that they do not write themselves */
-static void
+void
 dr_a3xx_emit_draw_init(struct dr_cs *cs)
 {
    dr_a3xx_wfi(cs);
@@ -305,8 +305,11 @@ dr_a3xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
    else
       dr_a3xx_emit_render_targets(cmd);
 
-   if (!(info->flags & VK_RENDERING_RESUMING_BIT))
+   if (!(info->flags & VK_RENDERING_RESUMING_BIT)) {
+      dr_a3xx_pause_query(cmd);
       dr_meta_clear_rendering(cmd, info);
+      dr_a3xx_resume_query(cmd);
+   }
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -331,7 +334,9 @@ dr_a3xx_CmdEndRendering2EXT(VkCommandBuffer commandBuffer,
          resolve.pDepthAttachment = &of.depth_att;
       if (resolve.pStencilAttachment)
          resolve.pStencilAttachment = &of.stencil_att;
+      dr_a3xx_pause_query(cmd);
       dr_meta_resolve_rendering(cmd, &resolve);
+      dr_a3xx_resume_query(cmd);
    }
 }
 
@@ -1106,6 +1111,14 @@ dr_a3xx_draw_state(struct dr_cmd_buffer *cmd, bool indexed)
    if (!cmd->state.dirty && BITSET_IS_EMPTY(dyn->dirty) &&
        indexed == cmd->state.indexed)
       return true;
+
+   /* without attachments it is the pipeline that tells the samples */
+   struct dr_render_state *r = &cmd->state.render;
+   if (r->no_attachments && dyn->ms.rasterization_samples &&
+       r->samples != dyn->ms.rasterization_samples) {
+      r->samples = dyn->ms.rasterization_samples;
+      dr_a3xx_emit_render_targets(cmd);
+   }
 
    bool copied = false;
    for (uint32_t i = 0; i <= MESA_SHADER_FRAGMENT; i++)

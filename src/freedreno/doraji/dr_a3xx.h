@@ -176,9 +176,14 @@ struct dr_a3xx_patch_draw {
  */
 struct dr_a3xx_query_slot {
    uint32_t available;
-   uint32_t pad[15];
+   /* of the samples from start to stop, those of the draws of the driver */
+   uint32_t skipped;
+   uint32_t pad[14];
    uint64_t start[16];
    uint64_t stop[16];
+   /* around the last of them */
+   uint64_t skip_start[16];
+   uint64_t skip_stop[16];
 };
 
 /* what the shader that copies their results is given */
@@ -213,6 +218,7 @@ void dr_a3xx_get_format_features(enum pipe_format format,
 /* dr_a3xx_cmd_draw.c */
 #define DR_A3XX_MAX_RTS 4
 enum adreno_rb_depth_format dr_a3xx_depth_format(enum pipe_format format);
+void dr_a3xx_emit_draw_init(struct dr_cs *cs);
 void dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd);
 void dr_a3xx_cmd_set_layer(struct dr_cmd_buffer *cmd, uint32_t layer);
 
@@ -243,6 +249,9 @@ void dr_a3xx_meta_patch_draw(struct dr_cmd_buffer *cmd, bool indexed,
 
 void dr_a3xx_meta_copy_queries(struct dr_cmd_buffer *cmd,
                                const struct dr_a3xx_copy_query *args);
+void dr_a3xx_meta_count_skipped(struct dr_cmd_buffer *cmd, uint32_t slot);
+void dr_a3xx_pause_query(struct dr_cmd_buffer *cmd);
+void dr_a3xx_resume_query(struct dr_cmd_buffer *cmd);
 
 void dr_a3xx_meta_copy_array(struct dr_cmd_buffer *cmd,
                              const struct dr_image_view *view);

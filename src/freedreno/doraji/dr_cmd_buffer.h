@@ -176,8 +176,10 @@ struct dr_cmd_state {
    const struct dr_image_view *arrays[8];
    uint32_t array_count;
 
-   /* a3xx: the queries going on */
+   /* a3xx: the queries going on, and the slot of the one there can be */
    uint32_t queries;
+   uint32_t query_iova;
+   uint32_t query_paused;
 
    /* what the dynamic graphics state points to */
    struct vk_vertex_input_state vi;

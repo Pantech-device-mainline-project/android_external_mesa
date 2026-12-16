@@ -35,6 +35,7 @@ enum dr_a3xx_meta_key {
    DR_A3XX_META_PATCH_DRAW = DR_A3XX_META_FILL + 8,
    DR_A3XX_META_PATCH_DRAW_INDEXED,
    DR_A3XX_META_COPY_QUERIES,
+   DR_A3XX_META_COUNT_SKIPPED,
 };
 
 /* Units of memory, stride bytes from one to the next, in rows and slices:
@@ -482,6 +483,7 @@ build_copy_queries(void)
 
    for (uint32_t c = 0; c < 16; c += 4)
       result = nir_iadd(b, result, nir_isub(b, LOAD(stop[c]), LOAD(start[c])));
+   result = nir_isub(b, result, LOAD(skipped));
    result = nir_bcsel(b, nir_ine_imm(b, available, 0), result, zero);
 
    nir_push_if(b, nir_ior(b, nir_ine_imm(b, available, 0),
@@ -510,6 +512,36 @@ build_copy_queries(void)
    nir_pop_if(b, NULL);
 #undef LOAD
 #undef PUSH
+
+   return b->shader;
+}
+
+/* The samples not to count to those before in the query */
+static nir_shader *
+build_count_skipped(void)
+{
+   nir_builder builder = nir_builder_init_simple_shader(
+      MESA_SHADER_COMPUTE, NULL, "dr-a3xx-count-skipped");
+   nir_builder *b = &builder;
+
+   b->shader->info.workgroup_size[0] = 1;
+   b->shader->info.workgroup_size[1] = 1;
+   b->shader->info.workgroup_size[2] = 1;
+
+   nir_def *slot = nir_load_push_constant(b, 1, 32, nir_imm_int(b, 0),
+                                          .range = 4);
+#define ADDR(field)                                                         \
+   nir_iadd_imm(b, slot, offsetof(struct dr_a3xx_query_slot, field))
+#define LOAD(field) nir_load_global(b, 1, 32, ADDR(field), .align_mul = 4)
+
+   nir_def *skipped = LOAD(skipped);
+   for (uint32_t c = 0; c < 16; c += 4) {
+      skipped = nir_iadd(b, skipped, nir_isub(b, LOAD(skip_stop[c]),
+                                              LOAD(skip_start[c])));
+   }
+   nir_store_global(b, skipped, ADDR(skipped), .align_mul = 4);
+#undef LOAD
+#undef ADDR
 
    return b->shader;
 }
@@ -602,6 +634,8 @@ build_meta(uint32_t key)
       return build_patch_dispatch();
    if (key == DR_A3XX_META_COPY_QUERIES)
       return build_copy_queries();
+   if (key == DR_A3XX_META_COUNT_SKIPPED)
+      return build_count_skipped();
    if (key == DR_A3XX_META_PATCH_DRAW ||
        key == DR_A3XX_META_PATCH_DRAW_INDEXED)
       return build_patch_draw(key == DR_A3XX_META_PATCH_DRAW_INDEXED);
@@ -707,6 +741,23 @@ dr_a3xx_meta_copy_queries(struct dr_cmd_buffer *cmd,
                          DIV_ROUND_UP(args->count, DR_A3XX_COPY_QUERIES_WG), 1,
                          1);
    dr_a3xx_meta_end(cmd, &save);
+}
+
+void
+dr_a3xx_meta_count_skipped(struct dr_cmd_buffer *cmd, uint32_t slot)
+{
+   struct dr_a3xx_meta_save save;
+
+   dr_a3xx_meta_begin(cmd, &save);
+   dr_a3xx_meta_dispatch(cmd, DR_A3XX_META_COUNT_SKIPPED, &slot, sizeof(slot), 1,
+                         1, 1);
+   dr_a3xx_meta_end(cmd, &save);
+
+   /* the render pass goes on */
+   if (cmd->state.render.active) {
+      dr_a3xx_emit_draw_init(&cmd->cs);
+      dr_a3xx_emit_render_targets(cmd);
+   }
 }
 
 /* The draws of args->ib: the state of the dispatch is left to the caller to
@@ -1079,8 +1130,12 @@ dr_a3xx_CmdClearAttachments(VkCommandBuffer commandBuffer,
                             const VkClearAttachment *pAttachments,
                             uint32_t rectCount, const VkClearRect *pRects)
 {
+   VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
+
+   dr_a3xx_pause_query(cmd);
    dr_a5xx_CmdClearAttachments(commandBuffer, attachmentCount, pAttachments,
                                rectCount, pRects);
+   dr_a3xx_resume_query(cmd);
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -1090,8 +1145,10 @@ dr_a3xx_CmdBlitImage2(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(dr_image, src, pBlitImageInfo->srcImage);
 
+   dr_a3xx_pause_query(cmd);
    if (!(src->vk.create_flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT)) {
       dr_meta_blit_image(cmd, pBlitImageInfo);
+      dr_a3xx_resume_query(cmd);
       return;
    }
 
@@ -1114,11 +1171,16 @@ dr_a3xx_CmdBlitImage2(VkCommandBuffer commandBuffer,
          region.dstSubresource.baseArrayLayer++;
       }
    }
+   dr_a3xx_resume_query(cmd);
 }
 
 VKAPI_ATTR void VKAPI_CALL
 dr_a3xx_CmdResolveImage2(VkCommandBuffer commandBuffer,
                          const VkResolveImageInfo2 *info)
 {
+   VK_FROM_HANDLE(dr_cmd_buffer, cmd, commandBuffer);
+
+   dr_a3xx_pause_query(cmd);
    dr_a5xx_CmdResolveImage2(commandBuffer, info);
+   dr_a3xx_resume_query(cmd);
 }

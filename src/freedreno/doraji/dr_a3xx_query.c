@@ -133,6 +133,7 @@ dr_a3xx_GetQueryPoolResults(VkDevice _device, VkQueryPool queryPool,
       if (available) {
          for (uint32_t c = 0; c < ARRAY_SIZE(slot->start); c += 4)
             result += slot->stop[c] - slot->start[c];
+         result -= slot->skipped;
       } else {
          status = VK_NOT_READY;
       }
@@ -218,7 +219,6 @@ dr_a3xx_CmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
    }
 }
 
-/* TODO: without what vkCmdClearAttachments() draws in between */
 VKAPI_ATTR void VKAPI_CALL
 dr_a3xx_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer,
                                 VkQueryPool queryPool, uint32_t query,
@@ -229,6 +229,8 @@ dr_a3xx_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer,
 
    dr_a3xx_render_sysmem(cmd);
    cmd->state.queries++;
+   cmd->state.query_iova = dr_a3xx_query_iova(pool, query, available);
+   dr_a3xx_write_dword(&cmd->cs, dr_a3xx_query_iova(pool, query, skipped), 0);
    dr_a3xx_emit_sample_count(&cmd->cs, dr_a3xx_query_iova(pool, query, start));
 }
 
@@ -255,9 +257,39 @@ dr_a3xx_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer,
       dr_a3xx_mem_write(cs, dr_a3xx_query_iova(pool, query + i, start), &zero,
                         sizeof(((struct dr_a3xx_query_slot *)0)->start) / 2,
                         true);
+      dr_a3xx_write_dword(cs, dr_a3xx_query_iova(pool, query + i, skipped),
+                          0);
       dr_a3xx_write_dword(cs, dr_a3xx_query_iova(pool, query + i, available),
                           1);
    }
+}
+
+/* The samples of the draws of the driver, as the clears and the blits are, are
+ * not of the query going on: they are counted apart, and added up by a
+ * dispatch, as there may be many
+ */
+void
+dr_a3xx_pause_query(struct dr_cmd_buffer *cmd)
+{
+   if (cmd->state.queries && !cmd->state.query_paused++) {
+      dr_a3xx_emit_sample_count(
+         &cmd->cs, cmd->state.query_iova +
+                   offsetof(struct dr_a3xx_query_slot, skip_start));
+   }
+}
+
+void
+dr_a3xx_resume_query(struct dr_cmd_buffer *cmd)
+{
+   if (!cmd->state.queries || --cmd->state.query_paused)
+      return;
+
+   dr_a3xx_emit_sample_count(
+      &cmd->cs, cmd->state.query_iova +
+                offsetof(struct dr_a3xx_query_slot, skip_stop));
+   dr_a3xx_emit_flush_all(&cmd->cs);
+   dr_a3xx_meta_count_skipped(cmd, cmd->state.query_iova);
+   dr_a3xx_emit_flush_all(&cmd->cs);
 }
 
 /* Not asked for, with no valid bits: nothing, and there */
