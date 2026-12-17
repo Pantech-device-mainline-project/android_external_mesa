@@ -372,6 +372,43 @@ dr_a3xx_update_arrays(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
    return copied;
 }
 
+/* With one level there is no level to compute for the hardware, which takes the
+ * filter of the magnification then.  The textures of one level that are read
+ * with a sampler where that is not the one of the minification: they get a
+ * second level, and all the samplers they are read with one that ends before
+ * it.  Not when it is not known which sampler is for which texture.
+ */
+static uint32_t
+dr_a3xx_minified_textures(const struct dr_slot_map *map,
+                          const struct dr_descriptor_state *ds,
+                          uint32_t num_tex, uint32_t num_samp)
+{
+   uint32_t mask = 0;
+
+   if (map->query_levels)
+      return 0;
+
+   for (uint32_t i = 0; i < num_samp; i++) {
+      if (map->samp_tex[i] >= num_tex)
+         return 0;
+
+      const struct dr_sampler_desc *samp = dr_slot_desc(ds, &map->samp[i]);
+      const struct dr_image_desc *tex =
+         dr_slot_desc(ds, &map->tex[map->samp_tex[i]]);
+      if (!samp || !tex || (tex->view[0] & A3XX_TEX_CONST_0_MIPLVLS__MASK))
+         continue;
+
+      const uint32_t mag = (samp->samp[0] & A3XX_TEX_SAMP_0_XY_MAG__MASK) >>
+                           A3XX_TEX_SAMP_0_XY_MAG__SHIFT;
+      const uint32_t min = (samp->samp[0] & A3XX_TEX_SAMP_0_XY_MIN__MASK) >>
+                           A3XX_TEX_SAMP_0_XY_MIN__SHIFT;
+      if (mag != min)
+         mask |= BITFIELD_BIT(map->samp_tex[i]);
+   }
+
+   return mask;
+}
+
 /* The textures and the samplers of a shader */
 void
 dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
@@ -386,6 +423,8 @@ dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
    const uint32_t num_tex = MIN2(map->count[DR_SLOT_TEX], DR_A3XX_MAX_TEX);
    static const struct dr_image_desc no_image;
    static const struct dr_sampler_desc no_sampler;
+   const uint32_t minified =
+      dr_a3xx_minified_textures(map, ds, num_tex, num_samp);
    struct dr_cs *cs = &cmd->cs;
    bool border = false;
 
@@ -403,8 +442,23 @@ dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
          const struct dr_sampler_desc *desc = dr_slot_desc(ds, &map->samp[i]);
          if (!desc)
             desc = &no_sampler;
-         dr_cs_emit(cs, desc->samp[0]);
-         dr_cs_emit(cs, desc->samp[1]);
+         if (minified && (minified & BITFIELD_BIT(map->samp_tex[i]))) {
+            /* 4.6 fixed point: above zero, but nearer to the first level */
+            const uint32_t end = 16;
+            const uint32_t min = desc->samp[1] >> A3XX_TEX_SAMP_1_MIN_LOD__SHIFT;
+            const uint32_t max =
+               (desc->samp[1] & A3XX_TEX_SAMP_1_MAX_LOD__MASK) >>
+               A3XX_TEX_SAMP_1_MAX_LOD__SHIFT;
+
+            dr_cs_emit(cs, desc->samp[0] & ~A3XX_TEX_SAMP_0_MIPFILTER_LINEAR);
+            dr_cs_emit(cs,
+                       (desc->samp[1] & A3XX_TEX_SAMP_1_LOD_BIAS__MASK) |
+                       (MIN2(max, end) << A3XX_TEX_SAMP_1_MAX_LOD__SHIFT) |
+                       (MIN2(min, end) << A3XX_TEX_SAMP_1_MIN_LOD__SHIFT));
+         } else {
+            dr_cs_emit(cs, desc->samp[0]);
+            dr_cs_emit(cs, desc->samp[1]);
+         }
          border |= desc->bcolor_formatless;
       }
       if (all_samp > num_samp) {
@@ -429,7 +483,9 @@ dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
                      CP_LOAD_STATE_0_NUM_UNIT(num_tex));
       dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS));
       for (uint32_t i = 0; i < num_tex; i++) {
-         dr_cs_emit(cs, descs[i]->view[0]);
+         dr_cs_emit(cs, descs[i]->view[0] |
+                        COND(minified & BITFIELD_BIT(i),
+                             A3XX_TEX_CONST_0_MIPLVLS(1)));
          dr_cs_emit(cs, descs[i]->view[1]);
          dr_cs_emit(cs, descs[i]->view[2] |
                         A3XX_TEX_CONST_2_INDX(DR_A3XX_BASETABLE_SZ * i));
@@ -446,7 +502,10 @@ dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
       for (uint32_t i = 0; i < num_tex; i++) {
          const struct dr_image_view *view = dr_a3xx_array_view(descs[i]);
 
-         for (uint32_t l = 0; l < DR_A3XX_BASETABLE_SZ; l++) {
+         for (uint32_t n = 0; n < DR_A3XX_BASETABLE_SZ; n++) {
+            /* the second level is not read, but let it be somewhere */
+            const uint32_t l = (minified & BITFIELD_BIT(i)) ? 0 : n;
+
             if (view && l < view->vk.level_count)
                dr_cs_emit(cs, view->array.iova + dr_a3xx_array_offset(view, l));
             else

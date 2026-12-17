@@ -73,6 +73,8 @@ struct dr_slot_map {
     * known or of more than one
     */
    uint8_t samp_tex[DR_MAX_SAMP];
+   /* the shader asks for the number of the levels of a texture */
+   bool query_levels;
 };
 
 #define DR_SAMP_TEX_NONE 0xff

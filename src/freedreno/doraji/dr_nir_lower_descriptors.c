@@ -196,6 +196,9 @@ lower_tex(nir_builder *b, nir_tex_instr *tex, struct lower_state *s)
       tex_idx = nir_tex_instr_src_index(tex, nir_tex_src_texture_deref);
    }
 
+   if (tex->op == nir_texop_query_levels)
+      s->map->query_levels = true;
+
    if (tex_idx >= 0) {
       nir_deref_instr *deref = nir_src_as_deref(tex->src[tex_idx].src);
       nir_def *slot = deref_plane_slot(b, s, deref, DR_SLOT_TEX, plane);
@@ -372,6 +375,7 @@ dr_nir_lower_descriptors(nir_shader *nir,
 
    memset(map, 0, sizeof(*map));
    memset(map->samp_tex, DR_SAMP_TEX_NONE, sizeof(map->samp_tex));
+   map->query_levels = false;
 
    bool progress = nir_shader_instructions_pass(nir, lower_instr,
                                                 nir_metadata_control_flow, &s);
