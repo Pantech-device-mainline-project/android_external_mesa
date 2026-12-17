@@ -1304,6 +1304,12 @@ dr_a3xx_nir_lower_samples(nir_shader *nir,
 bool
 dr_a3xx_nir_per_sample(nir_shader *nir)
 {
+   /* also what is only declared to use the sample id or position, which the
+    * optimizations have removed by now
+    */
+   if (nir->info.fs.uses_sample_shading)
+      return true;
+
    nir_foreach_shader_in_variable(var, nir) {
       if (var->data.sample)
          return true;
