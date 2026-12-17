@@ -2874,6 +2874,12 @@ ir3_ra(struct ir3_shader_variant *v)
    /* Both banks come out of one file, in half-units. */
    unsigned phys_file_size = v->compiler->reg_size_vec4 * RA_FULL_VEC4_SIZE;
 
+   /* a330 gives wrong values once a fiber has all of the file, the last vec4
+    * has to stay free.
+    */
+   if (v->compiler->gen == 3)
+      phys_file_size -= RA_FULL_VEC4_SIZE;
+
    if (!v->mergedregs && mesa_shader_stage_is_compute(v->type) &&
        v->shader->nir->info.uses_control_barrier)
       phys_file_size = MIN2(phys_file_size, calc_cs_barrier_reg_budget(v, false));
