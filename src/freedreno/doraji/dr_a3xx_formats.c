@@ -51,9 +51,9 @@ static const struct dr_a3xx_format formats[PIPE_FORMAT_COUNT] = {
    /* 8-bit */
    VT(R8_UNORM,   8_UNORM, R8_UNORM, WZYX),
    _T(R8_SRGB,    8_UNORM, R8_UNORM, WZYX),
-   VT(R8_SNORM,   8_SNORM, NONE,     WZYX),
-   VT(R8_UINT,    8_UINT,  NONE,     WZYX),
-   VT(R8_SINT,    8_SINT,  NONE,     WZYX),
+   VT(R8_SNORM,   8_SNORM, R8_UNORM, WZYX),
+   VT(R8_UINT,    8_UINT,  R8_UNORM, WZYX),
+   VT(R8_SINT,    8_SINT,  R8_UNORM, WZYX),
    V_(R8_USCALED, 8_UINT,  NONE,     WZYX),
    V_(R8_SSCALED, 8_SINT,  NONE,     WZYX),
 
@@ -325,6 +325,13 @@ dr_a3xx_fs_output_format(enum pipe_format format)
    case PIPE_FORMAT_R8_UNORM:
    case PIPE_FORMAT_L8_UNORM:
       return RB_R8G8B8A8_UNORM;
+   /* the RB has only the UNORM of R8, the SP converts to the others */
+   case PIPE_FORMAT_R8_SNORM:
+      return RB_R8G8B8A8_SNORM;
+   case PIPE_FORMAT_R8_UINT:
+      return RB_R8G8B8A8_UINT;
+   case PIPE_FORMAT_R8_SINT:
+      return RB_R8G8B8A8_SINT;
    default:
       return dr_a3xx_pipe2color(format);
    }
