@@ -753,6 +753,8 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
       .sw_multiview = cstate->multiview && info->stage == MESA_SHADER_VERTEX,
       /* see dr_a3xx_nir_lower_samples() */
       .msaa = cstate->msaa && info->stage == MESA_SHADER_FRAGMENT && !a3xx,
+      /* a3xx has the constants of both stages in one file of 512 vec4 */
+      .safe_constlen = a3xx && info->stage != MESA_SHADER_COMPUTE,
    };
 
    shader->variant = ir3_shader_create_variant(ir3, &key, false);
