@@ -938,10 +938,9 @@ ir3_finalize_nir(struct ir3_compiler *compiler,
       /* the coordinates are of level 0, the offsets would be too */
       tex_options.lower_txf_offset = true;
       /* sam.grad takes the level of one invocation for all of the quad, also
-       * of one that is not active: fine for the pixels of a fragment shader
-       * alone, whose gradients are alike
+       * of one that is not active
        */
-      tex_options.lower_txd = s->info.stage == MESA_SHADER_COMPUTE;
+      tex_options.lower_txd = true;
    }
 
    if (ir3_shader_debug & IR3_DBG_DISASM) {
