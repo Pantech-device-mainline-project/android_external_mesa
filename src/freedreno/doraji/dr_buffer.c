@@ -11,6 +11,7 @@
 #include "dr_device.h"
 #include "dr_formats.h"
 #include "dr_memory.h"
+#include "dr_physical_device.h"
 
 /* a cache line, which is what the limits of the offsets say too */
 #define DR_BUFFER_ALIGN 64
@@ -20,6 +21,10 @@ dr_CreateBuffer(VkDevice _device, const VkBufferCreateInfo *pCreateInfo,
                 const VkAllocationCallbacks *pAllocator, VkBuffer *pBuffer)
 {
    VK_FROM_HANDLE(dr_device, dev, _device);
+
+   /* no memory is as large, and the size it needs would overflow */
+   if (pCreateInfo->size > dev->vk.physical->properties.maxBufferSize)
+      return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
 
    struct dr_buffer *buffer =
       vk_buffer_create(&dev->vk, pCreateInfo, pAllocator, sizeof(*buffer));
