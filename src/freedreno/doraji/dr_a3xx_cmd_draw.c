@@ -18,6 +18,7 @@
 #include "dr_buffer.h"
 #include "dr_device.h"
 #include "dr_image.h"
+#include "vk_render_pass.h"
 
 #define DR_A3XX_MAX_VBS DR_A3XX_MAX_FETCH
 
@@ -1075,9 +1076,14 @@ dr_a3xx_emit_depth_stencil(struct dr_cmd_buffer *cmd,
    const struct vk_stencil_test_face_state *faces[2] = {
       &dyn->ds.stencil.front, &dyn->ds.stencil.back,
    };
+   /* An input attachment is read before the same draw writes it */
+   const struct vk_render_pass *pass = cmd->vk.render_pass;
+   const bool zs_feedback =
+      pass && (pass->subpasses[cmd->vk.subpass_idx].pipeline_flags &
+               VK_PIPELINE_CREATE_2_DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT);
    const bool late_z =
       fs->no_earlyz || (!fs->fs.early_fragment_tests &&
-                        (fs->writes_pos || fs->has_kill ||
+                        (fs->writes_pos || fs->has_kill || zs_feedback ||
                          dyn->ms.alpha_to_coverage_enable));
    struct dr_cs *cs = &cmd->cs;
 
