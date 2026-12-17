@@ -14,6 +14,8 @@
 #include "nir_builder.h"
 #include "nir_format_convert.h"
 
+#include "ir3/ir3_nir.h"
+
 static nir_def *
 load_table(nir_builder *b, nir_def *index, uint32_t table_vec4)
 {
@@ -1746,6 +1748,8 @@ dr_a3xx_nir_fold_workgroup(nir_shader *nir)
         dr_a3xx_wg_quads(size) <= DIV_ROUND_UP(count, 4)))
       return false;
 
+   /* the subgroups are those of the workgroup as it was */
+   ir3_nir_lower_subgroups_of_one(nir);
    nir_shader_intrinsics_pass(nir, lower_folded_id, nir_metadata_control_flow,
                               size);
    nir->info.workgroup_size[0] = 2;
