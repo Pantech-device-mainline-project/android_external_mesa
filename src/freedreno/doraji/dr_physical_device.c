@@ -81,6 +81,9 @@ dr_a3xx_get_device_extensions(const struct dr_physical_device *pdev,
       .EXT_scalar_block_layout = true,
       .EXT_separate_stencil_usage = true,
 
+      /* promoted to 1.3, of the runtime: the CTS asks for it without a look */
+      .EXT_pipeline_creation_cache_control = true,
+
       .KHR_external_memory = true,
       .KHR_external_memory_fd = true,
       .EXT_external_memory_dma_buf = true,
@@ -321,6 +324,9 @@ dr_a3xx_get_features(const struct dr_physical_device *pdev,
       .subgroupBroadcastDynamicId = true,
 
       .globalPriorityQuery = true,
+
+      /* Vulkan 1.3 */
+      .pipelineCreationCacheControl = true,
    };
 }
 
