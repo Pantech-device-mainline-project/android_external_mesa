@@ -455,9 +455,10 @@ dr_a3xx_get_format_features(enum pipe_format format,
                VK_FORMAT_FEATURE_2_BLIT_SRC_BIT |
                VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT |
                VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
-   /* not the 32-bit floats, which the filters do not take */
-   if (!integer && !(util_format_is_float(format) &&
-                     util_format_get_max_channel_size(format) > 16))
+   /* not the 32-bit floats, which neither the filters nor the blending take */
+   const bool float32 = util_format_is_float(format) &&
+                        util_format_get_max_channel_size(format) > 16;
+   if (!integer && !float32)
       *optimal |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
 
    if (dr_a3xx_pipe2color(format) != RB_NONE &&
@@ -465,7 +466,7 @@ dr_a3xx_get_format_features(enum pipe_format format,
       *optimal |= VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT |
                   VK_FORMAT_FEATURE_2_BLIT_DST_BIT;
       /* the alpha of a snorm target is blended with as if it was of unorm */
-      if (!integer && !util_format_is_snorm(format))
+      if (!integer && !float32 && !util_format_is_snorm(format))
          *optimal |= VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BLEND_BIT;
    }
 
