@@ -50,10 +50,44 @@ build_mat_subdet(struct nir_builder *b, struct nir_def **src,
    }
 }
 
+/* The determinant of rows i and j of two columns. */
+static nir_def *
+build_det2(nir_builder *b, nir_def *c0, nir_def *c1, unsigned i, unsigned j)
+{
+   return nir_fsub(b, nir_fmul(b, nir_channel(b, c0, i), nir_channel(b, c1, j)),
+                      nir_fmul(b, nir_channel(b, c0, j), nir_channel(b, c1, i)));
+}
+
+/* By the 2x2 determinants of the first two columns and of the last two: less
+ * to compute than by those of 3x3, and less rounding on the way, which is
+ * too much for the CTS on hardware that rounds toward zero.
+ */
+static nir_def *
+build_det4(nir_builder *b, nir_def **col)
+{
+   static const uint8_t rows[6][2] = {
+      {0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3},
+   };
+   nir_def *s[6], *t[6];
+   for (unsigned i = 0; i < 6; i++) {
+      s[i] = build_det2(b, col[0], col[1], rows[i][0], rows[i][1]);
+      t[i] = build_det2(b, col[2], col[3], rows[i][0], rows[i][1]);
+   }
+
+   nir_def *r0 = nir_fsub(b, nir_fmul(b, s[0], t[5]), nir_fmul(b, s[1], t[4]));
+   nir_def *r1 = nir_fadd(b, nir_fmul(b, s[2], t[3]), nir_fmul(b, s[3], t[2]));
+   nir_def *r2 = nir_fsub(b, nir_fmul(b, s[5], t[0]), nir_fmul(b, s[4], t[1]));
+
+   return nir_fadd(b, nir_fadd(b, r0, r1), r2);
+}
+
 static nir_def *
 build_det(nir_builder *b, nir_def **col, unsigned size)
 {
    assert(size <= 4);
+   if (size == 4)
+      return build_det4(b, col);
+
    nir_def *subdet[4];
    for (unsigned i = 0; i < size; i++)
       subdet[i] = build_mat_subdet(b, col, size, i, 0);
