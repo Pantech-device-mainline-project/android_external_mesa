@@ -813,9 +813,12 @@ dr_a3xx_emit_viewport_scissor(struct dr_cmd_buffer *cmd)
    dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_ZOFFSET(zoffset));
    dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_ZSCALE(zscale));
 
+   /* in units of the depth buffer */
+   const double depth_max =
+      r->depth_format == VK_FORMAT_D16_UNORM ? 0xffff : 0xffffff;
    dr_cs_pkt0(cs, REG_A3XX_RB_Z_CLAMP_MIN, 2);
-   dr_cs_emit(cs, (uint32_t)(MIN2(vp->minDepth, vp->maxDepth) * 0xffffff));
-   dr_cs_emit(cs, (uint32_t)(MAX2(vp->minDepth, vp->maxDepth) * 0xffffff));
+   dr_cs_emit(cs, lround(MIN2(vp->minDepth, vp->maxDepth) * depth_max));
+   dr_cs_emit(cs, lround(MAX2(vp->minDepth, vp->maxDepth) * depth_max));
 }
 
 static void
