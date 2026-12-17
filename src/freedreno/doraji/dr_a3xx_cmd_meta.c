@@ -26,7 +26,8 @@
 #define DR_A3XX_CP_FILL_MAX 1024
 
 enum dr_a3xx_meta_key {
-   DR_A3XX_META_PATCH_DISPATCH = VK_META_OBJECT_KEY_DRIVER_OFFSET,
+   /* the offset itself is the key of the loads of the GMEM */
+   DR_A3XX_META_PATCH_DISPATCH = VK_META_OBJECT_KEY_DRIVER_OFFSET + 1,
    /* of units of 1 << n bytes, n up to 4, and which of the two are tiled */
    DR_A3XX_META_COPY,
    DR_A3XX_META_COPY_DST_TILED = 1 << 3,
