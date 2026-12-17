@@ -82,7 +82,8 @@ lower_fine_derivative(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 
 /* The uniform buffers read in branches as well as the others go to the
  * constants: ir3 moves there only the loads it may run ahead, and what is
- * past the buffer the draw loads as zero
+ * past the buffer the draw loads as zero.  Not those of an index, which the
+ * branch may be there to check: a3xx hangs when one is read far off.
  */
 static bool
 speculate_ubo_load(nir_builder *b, nir_intrinsic_instr *intr, void *data)
@@ -91,7 +92,8 @@ speculate_ubo_load(nir_builder *b, nir_intrinsic_instr *intr, void *data)
       return false;
 
    const enum gl_access_qualifier access = nir_intrinsic_access(intr);
-   if ((access & ACCESS_VOLATILE) || (access & ACCESS_CAN_SPECULATE))
+   if ((access & ACCESS_VOLATILE) || (access & ACCESS_CAN_SPECULATE) ||
+       !nir_src_is_const(intr->src[1]))
       return false;
 
    nir_intrinsic_set_access(intr, access | ACCESS_CAN_SPECULATE);
@@ -639,6 +641,7 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
       if (info->stage == MESA_SHADER_VERTEX)
          NIR_PASS(_, nir, dr_a3xx_nir_lower_instance_id);
    }
+   NIR_PASS(_, nir, nir_opt_constant_folding);
    NIR_PASS(_, nir, nir_shader_intrinsics_pass, speculate_ubo_load,
             nir_metadata_all, NULL);
    /* the base and the offset apart, as the global loads of ir3 take them */
