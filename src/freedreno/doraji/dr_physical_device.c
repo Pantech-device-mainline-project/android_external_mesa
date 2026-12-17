@@ -764,6 +764,11 @@ dr_a3xx_limit_properties(struct vk_properties *props)
    props->maxImageDimension3D = 1 << 10;
    props->maxImageDimensionCube = 1 << 13;
    props->maxImageArrayLayers = 256;
+   /* not larger than the images */
+   props->maxFramebufferWidth = 1 << 13;
+   props->maxFramebufferHeight = 1 << 13;
+   props->maxViewportDimensions[0] = 1 << 13;
+   props->maxViewportDimensions[1] = 1 << 13;
    props->maxColorAttachments = 4;
    props->maxFragmentOutputAttachments = 4;
    props->maxFragmentDualSrcAttachments = 1;
