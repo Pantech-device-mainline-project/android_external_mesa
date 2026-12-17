@@ -1058,7 +1058,8 @@ dr_a3xx_emit_depth_stencil(struct dr_cmd_buffer *cmd,
    };
    const bool late_z =
       fs->no_earlyz || (!fs->fs.early_fragment_tests &&
-                        (fs->writes_pos || fs->has_kill));
+                        (fs->writes_pos || fs->has_kill ||
+                         dyn->ms.alpha_to_coverage_enable));
    struct dr_cs *cs = &cmd->cs;
 
    /* VkCompareOp is in the order of adreno_compare_func */
