@@ -38,10 +38,10 @@ struct dr_image {
    uint64_t iova;
 
    /* of a buffer of the window system: the layout it was given, linear of
-    * this pitch or UBWC (DRM_FORMAT_MOD_INVALID when ours)
+    * these pitches or UBWC (DRM_FORMAT_MOD_INVALID when ours)
     */
    uint64_t modifier;
-   uint32_t row_pitch;
+   uint32_t row_pitch[DR_MAX_PLANES];
 
    /* the LRZ of a depth attachment of one sample, after the planes (0 for
     * none): its fast clear buffer, then 4K on LRZ, see dr_lrz.c

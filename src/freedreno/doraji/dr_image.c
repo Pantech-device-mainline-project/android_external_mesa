@@ -187,12 +187,12 @@ dr_image_plane_layout(const struct dr_physical_device *pdev,
    /* the pitch the buffer was given, of one linear level, see
     * dr_image_explicit()
     */
-   if (image->row_pitch && !ubwc) {
+   if (image->row_pitch[plane] && !ubwc) {
       const uint32_t nblocksy = util_format_get_nblocksy(
          format, align(layout->height0, 32));
       layout->pitchalign = 6;
-      layout->pitch0 = image->row_pitch;
-      layout->slices[0].size0 = image->row_pitch * nblocksy;
+      layout->pitch0 = image->row_pitch[plane];
+      layout->slices[0].size0 = image->row_pitch[plane] * nblocksy;
       layout->size = layout->slices[0].size0;
       layout->layer_size = align64(layout->size, 4096);
    }
@@ -228,28 +228,33 @@ dr_image_layout(const struct dr_physical_device *pdev, struct dr_image *image)
 }
 
 #if DETECT_OS_ANDROID
-/* the layout of a buffer of gralloc: linear, or UBWC as the a5xx drivers lay
- * it out (gallium imports it the same), of one plane
+/* the layout of a buffer of gralloc: linear, the planes of Y'CbCr where it
+ * has them, or UBWC of one plane as the a5xx drivers lay it out (gallium
+ * imports it the same)
  */
 static VkResult
 dr_image_gralloc_layout(struct dr_device *dev, struct dr_image *image,
                         const VkImageDrmFormatModifierExplicitCreateInfoEXT eci,
                         const VkSubresourceLayout *planes)
 {
-   if (eci.drmFormatModifierPlaneCount != 1 || planes[0].offset ||
-       dr_image_plane_count(image->vk.format) != 1 ||
+   const uint32_t plane_count = dr_image_plane_count(image->vk.format);
+
+   if (eci.drmFormatModifierPlaneCount != plane_count || planes[0].offset ||
        image->vk.mip_levels != 1 || image->vk.array_layers != 1)
       return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
 
    switch (eci.drmFormatModifier) {
    case DRM_FORMAT_MOD_LINEAR:
       /* what the texture units and the RB take */
-      if (planes[0].rowPitch % 64)
-         return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
-      image->row_pitch = planes[0].rowPitch;
+      for (uint32_t p = 0; p < plane_count; p++) {
+         if (planes[p].rowPitch % 64 || planes[p].offset % 64)
+            return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+         image->row_pitch[p] = planes[p].rowPitch;
+      }
       break;
    case DRM_FORMAT_MOD_QCOM_COMPRESSED:
-      if (util_format_get_blocksize(
+      if (plane_count != 1 ||
+          util_format_get_blocksize(
              vk_format_to_pipe_format(image->vk.format)) != 4)
          return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
       break;
@@ -259,6 +264,9 @@ dr_image_gralloc_layout(struct dr_device *dev, struct dr_image *image,
 
    image->modifier = eci.drmFormatModifier;
    dr_image_layout(dev->pdev, image);
+
+   for (uint32_t p = 1; p < plane_count; p++)
+      image->plane_offset[p] = planes[p].offset;
 
    if (eci.drmFormatModifier == DRM_FORMAT_MOD_QCOM_COMPRESSED &&
        fdl_pitch(&image->layout[0], 0) != planes[0].rowPitch)
@@ -312,7 +320,7 @@ dr_CreateImage(VkDevice _device, const VkImageCreateInfo *pCreateInfo,
       return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
 
    image->modifier = DRM_FORMAT_MOD_INVALID;
-   image->row_pitch = 0;
+   memset(image->row_pitch, 0, sizeof(image->row_pitch));
 
 #if DETECT_OS_ANDROID
    if (vk_image_is_android_native_buffer(&image->vk)) {
@@ -400,7 +408,7 @@ dr_GetDeviceImageMemoryRequirements(VkDevice _device,
 
    vk_image_init(&dev->vk, &image.vk, pInfo->pCreateInfo);
    image.modifier = DRM_FORMAT_MOD_INVALID;
-   image.row_pitch = 0;
+   memset(image.row_pitch, 0, sizeof(image.row_pitch));
    dr_image_layout(dev->pdev, &image);
    dr_image_memory_requirements(&image, pMemoryRequirements);
    vk_image_finish(&image.vk);
@@ -508,7 +516,7 @@ dr_GetDeviceImageSubresourceLayout(VkDevice _device,
 
    vk_image_init(&dev->vk, &image.vk, pInfo->pCreateInfo);
    image.modifier = DRM_FORMAT_MOD_INVALID;
-   image.row_pitch = 0;
+   memset(image.row_pitch, 0, sizeof(image.row_pitch));
    dr_image_layout(dev->pdev, &image);
    dr_GetImageSubresourceLayout2(_device, dr_image_to_handle(&image),
                                  pInfo->pSubresource, pLayout);

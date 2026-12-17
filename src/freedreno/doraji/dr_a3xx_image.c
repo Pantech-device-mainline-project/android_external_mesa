@@ -34,7 +34,7 @@ dr_a3xx_tile_mode(const struct dr_image *image, enum pipe_format format)
       return TILE_4X4;
 
    if (image->vk.tiling != VK_IMAGE_TILING_OPTIMAL ||
-       image->vk.external_handle_types || image->row_pitch ||
+       image->vk.external_handle_types || image->row_pitch[0] ||
        image->modifier != DRM_FORMAT_MOD_INVALID || debug_get_option_linear())
       return LINEAR;
 
@@ -86,8 +86,8 @@ dr_a3xx_image_plane_layout(struct dr_image *image, uint32_t plane,
 
    /* 32 texels */
    fdl_set_pitchalign(layout, fdl_cpp_shift(layout) + 5);
-   if (image->row_pitch)
-      layout->pitch0 = image->row_pitch;
+   if (image->row_pitch[plane])
+      layout->pitch0 = image->row_pitch[plane];
 
    /* the rows of tiles of it are to be layers, in units of 4K */
    const bool wide_ms = dr_a3xx_wide_ms(layout);
