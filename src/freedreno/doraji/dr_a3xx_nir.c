@@ -528,7 +528,13 @@ gather_texel(nir_builder *b, const nir_tex_instr *tg4, nir_def *coord)
                 tg4->def.bit_size);
    nir_builder_instr_insert(b, &tex->instr);
 
-   return nir_channel(b, &tex->def, tg4->is_shadow ? 0 : tg4->component);
+   /* the direction of a cube is not at the center exactly: the filter has a
+    * little of the comparisons next to it
+    */
+   if (tg4->is_shadow)
+      return nir_fround_even(b, nir_channel(b, &tex->def, 0));
+
+   return nir_channel(b, &tex->def, tg4->component);
 }
 
 static bool
