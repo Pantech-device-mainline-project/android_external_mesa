@@ -154,6 +154,13 @@ lower_immed(struct ir3_cp_ctx *ctx, struct ir3_instruction *instr, unsigned n,
     */
    bool f_opcode =
       (is_cat2_float(instr->opc) || is_cat3_float(instr->opc)) ? true : false;
+
+   /* a3xx converts a constant that an integer opcode reads as a half, with
+    * saturation: -32768 ends as 32767.
+    */
+   if (!f_opcode && (new_flags & IR3_REG_HALF) && ctx->so->compiler->gen == 3)
+      return false;
+
    if (f_opcode && (new_flags & IR3_REG_HALF))
       reg->uim_val = fui(_mesa_half_to_float(reg->uim_val));
 
