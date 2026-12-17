@@ -338,8 +338,8 @@ handle_glsl450_alu(struct vtn_builder *b, enum GLSLstd450 entrypoint,
       }
       /* k = 1.0 - eta * eta * (1.0 - dot(N, I) * dot(N, I)) */
       nir_def *k =
-         nir_a_minus_bc(nb, one, eta,
-                            nir_fmul(nb, eta, nir_a_minus_bc(nb, one, n_dot_i, n_dot_i)));
+         nir_a_minus_bc(nb, one, nir_fmul(nb, eta, eta),
+                            nir_a_minus_bc(nb, one, n_dot_i, n_dot_i));
       nir_def *result =
          nir_a_minus_bc(nb, nir_fmul(nb, eta, I),
                             nir_ffma_weak(nb, eta, n_dot_i, nir_fsqrt(nb, k)),
