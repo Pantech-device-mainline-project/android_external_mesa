@@ -1699,7 +1699,14 @@ xsi:schemaLocation="https://gitlab.freedesktop.org/freedreno/ rules-fd.xsd">
 		<value name="A3XX_TEX_ANISO_16" value="4"/>
 	</enum>
 	<reg32 offset="0" name="0">
-		<bitfield name="CLAMPENABLE" pos="0" type="boolean"/>
+		<bitfield name="CLAMPENABLE" pos="0" type="boolean">
+			<doc>
+				clamp result to [0, 1] if the format is unorm or
+				[-1, 1] if the format is snorm, as on a6xx: the
+				border colour 1.0 is 65536/65535 in r16_unorm
+				without it
+			</doc>
+		</bitfield>
 		<bitfield name="MIPFILTER_LINEAR" pos="1" type="boolean"/>
 		<bitfield name="XY_MAG" low="2" high="3" type="a3xx_tex_filter"/>
 		<bitfield name="XY_MIN" low="4" high="5" type="a3xx_tex_filter"/>

@@ -510,6 +510,11 @@ dr_a3xx_CreateSampler(VkDevice _device, const VkSamplerCreateInfo *pCreateInfo,
 
    memset(desc, 0, sizeof(*desc));
    desc->samp[0] =
+      /* a border of 1.0 is a bit more than that in the formats of 16 bits */
+      COND(state.address_mode_u == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER ||
+              state.address_mode_v == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER ||
+              state.address_mode_w == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+           A3XX_TEX_SAMP_0_CLAMPENABLE) |
       COND(state.unnormalized_coordinates, A3XX_TEX_SAMP_0_UNNORM_COORDS) |
       COND(state.flags & VK_SAMPLER_CREATE_NON_SEAMLESS_CUBE_MAP_BIT_EXT,
            A3XX_TEX_SAMP_0_CUBEMAPSEAMLESSFILTOFF) |
