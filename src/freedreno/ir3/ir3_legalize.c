@@ -1258,6 +1258,144 @@ opt_jump(struct ir3 *ir)
    return progress;
 }
 
+static int
+jump_distance(struct ir3_instruction *instr)
+{
+   struct ir3_instruction *target = list_first_entry(
+      &instr->cat0.target->instr_list, struct ir3_instruction, node);
+
+   return (int)target->ip - (int)instr->ip;
+}
+
+/* Split a block after instr, the second part falls through from the first */
+static void
+split_block(struct ir3 *ir, struct ir3_instruction *instr)
+{
+   struct ir3_block *block = instr->block;
+   struct ir3_block *rest = ir3_block_create(ir);
+
+   list_add(&rest->node, &block->node);
+
+   while (&instr->node != block->instr_list.prev) {
+      struct ir3_instruction *moved =
+         list_entry(instr->node.next, struct ir3_instruction, node);
+      list_del(&moved->node);
+      list_addtail(&moved->node, &rest->instr_list);
+      moved->block = rest;
+   }
+
+   for (unsigned i = 0; i < ARRAY_SIZE(block->successors); i++) {
+      struct ir3_block *succ = block->successors[i];
+      if (succ && (i == 0 || succ != block->successors[0])) {
+         ir3_block_remove_predecessor(succ, block);
+         ir3_block_add_predecessor(succ, rest);
+      }
+      rest->successors[i] = succ;
+      block->successors[i] = NULL;
+   }
+
+   block->successors[0] = rest;
+   ir3_block_add_predecessor(rest, block);
+}
+
+static bool
+split_far_jump(struct ir3 *ir, struct ir3_instruction *instr, int max_dist)
+{
+   const int dist = jump_distance(instr);
+   if (abs(dist) <= max_dist)
+      return false;
+
+   /* The farthest place between two blocks that is in reach, after a jump if
+    * there is one at least half as far, where it costs nothing to the code
+    * around it.
+    */
+   struct ir3_block *after = NULL;
+   bool after_jump = false;
+
+   foreach_block (block, &ir->block_list) {
+      if (list_is_empty(&block->instr_list))
+         continue;
+
+      struct ir3_instruction *last =
+         list_last_entry(&block->instr_list, struct ir3_instruction, node);
+      const int pos = (int)last->ip + 1 - (int)instr->ip;
+      const bool is_jump = last->opc == OPC_JUMP && abs(pos) > max_dist / 2;
+
+      /* leave some room for what is inserted after this */
+      if (dist > 0 ? pos <= 0 || pos > max_dist - 64
+                   : pos >= 0 || pos < -max_dist + 64)
+         continue;
+
+      if (dist > 0 ? is_jump || !after_jump : !after || (is_jump && !after_jump)) {
+         after = block;
+         after_jump = is_jump;
+      }
+   }
+
+   const int goal = (int)instr->ip + (dist > 0 ? max_dist - 64 : -max_dist + 64);
+   if (!after || abs((int)after->end_ip - goal) > max_dist / 2) {
+      /* A long block is in the way, have a place in it */
+      foreach_block (block, &ir->block_list) {
+         if (goal <= (int)block->start_ip || goal >= (int)block->end_ip)
+            continue;
+         foreach_instr (split, &block->instr_list) {
+            if ((int)split->ip >= goal - 8) {
+               split_block(ir, split);
+               return true;
+            }
+         }
+      }
+      assert(after);
+   }
+
+   struct ir3_block *next =
+      list_entry(after->node.next, struct ir3_block, node);
+
+   if (!after_jump) {
+      struct ir3_builder build = ir3_builder_at(ir3_after_block(after));
+      ir3_JUMP(&build)->cat0.target = next;
+   }
+
+   struct ir3_block *hop = ir3_block_create(ir);
+   list_add(&hop->node, &after->node);
+
+   struct ir3_block *target = instr->cat0.target;
+   struct ir3_builder build = ir3_builder_at(ir3_after_block(hop));
+   ir3_JUMP(&build)->cat0.target = target;
+   hop->successors[0] = target;
+   ir3_block_add_predecessor(target, hop);
+   retarget_jump(instr, hop);
+
+   return true;
+}
+
+/* Have the jumps that go farther than their immediate on a3xx and a4xx go in
+ * more than one hop.
+ */
+static bool
+split_far_jumps(struct ir3 *ir)
+{
+   if (ir->compiler->gen >= 5)
+      return false;
+
+   const int max_dist = ir->compiler->gen == 3 ? 0x7fff : 0x7ffff;
+   bool progress = false;
+
+again:
+   ir3_count_instructions(ir);
+   foreach_block (block, &ir->block_list) {
+      foreach_instr (instr, &block->instr_list) {
+         if (is_flow(instr) && instr->cat0.target &&
+             split_far_jump(ir, instr, max_dist)) {
+            progress = true;
+            goto again;
+         }
+      }
+   }
+
+   return progress;
+}
+
 static void
 resolve_jumps(struct ir3 *ir)
 {
@@ -2727,6 +2865,8 @@ ir3_legalize(struct ir3 *ir, struct ir3_shader_variant *so, int *max_bary,
    ir3_insert_alias_tex(ir);
    align_aliases(ir);
    ir3_count_instructions(ir);
+   if (split_far_jumps(ir))
+      ir3_calc_reconvergence(so);
    resolve_jumps(ir);
 
    mark_xvergence_points(ir);
