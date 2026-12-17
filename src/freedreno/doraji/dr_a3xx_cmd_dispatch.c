@@ -254,7 +254,6 @@ dr_a3xx_dispatch(struct dr_cmd_buffer *cmd, const uint32_t base[3],
    dr_cs_reg0(cs, REG_A3XX_SP_FS_LENGTH_REG, v->instrlen);
 
    dr_a3xx_emit_shader_consts(cmd, shader);
-   dr_a3xx_emit_fs_tex_offset(cs);
    dr_a3xx_emit_textures(cmd, shader);
    dr_a3xx_emit_cs_params(cmd, shader, base, groups);
 

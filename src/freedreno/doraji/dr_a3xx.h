@@ -42,10 +42,13 @@ enum {
 #define DR_A3XX_BASETABLE_SZ     14
 
 /* where the textures of the fragment and the compute shaders begin in the
- * tables of the TP, after those of the vertex shader
+ * tables of the TP, after those of the vertex shader.  With more than these,
+ * as the input attachments are besides the sampled images, they begin before,
+ * in what the vertex shader leaves: see dr_a3xx_emit_textures().
  */
 #define DR_A3XX_MAX_TEX    16
 #define DR_A3XX_FS_TEX_OFF DR_A3XX_MAX_TEX
+#define DR_A3XX_TEX_TABLE  (2 * DR_A3XX_MAX_TEX)
 
 /* the texels of a row of a texel buffer, a texture of them */
 #define DR_A3XX_TEXEL_BUFFER_WIDTH 2048
@@ -58,13 +61,13 @@ dr_a3xx_wfi(struct dr_cs *cs)
 }
 
 static inline void
-dr_a3xx_emit_fs_tex_offset(struct dr_cs *cs)
+dr_a3xx_emit_fs_tex_offset(struct dr_cs *cs, uint32_t first)
 {
    dr_cs_reg0(cs, REG_A3XX_TPL1_TP_FS_TEX_OFFSET,
               A3XX_TPL1_TP_FS_TEX_OFFSET_SAMPLEROFFSET(DR_A3XX_FS_TEX_OFF) |
-              A3XX_TPL1_TP_FS_TEX_OFFSET_MEMOBJOFFSET(DR_A3XX_FS_TEX_OFF) |
+              A3XX_TPL1_TP_FS_TEX_OFFSET_MEMOBJOFFSET(first) |
               A3XX_TPL1_TP_FS_TEX_OFFSET_BASETABLEPTR(DR_A3XX_BASETABLE_SZ *
-                                                      DR_A3XX_FS_TEX_OFF));
+                                                      first));
 }
 
 /* What of an indirect dispatch comes from the buffer, as packets the CP calls

@@ -55,7 +55,7 @@ dr_a3xx_emit_draw_init(struct dr_cs *cs)
    dr_cs_reg0(cs, REG_A3XX_GRAS_CL_GB_CLIP_ADJ, 0);
    dr_cs_reg0(cs, REG_A3XX_GRAS_TSE_DEBUG_ECO, 1);
    dr_cs_reg0(cs, REG_A3XX_TPL1_TP_VS_TEX_OFFSET, 0);
-   dr_a3xx_emit_fs_tex_offset(cs);
+   dr_a3xx_emit_fs_tex_offset(cs, DR_A3XX_FS_TEX_OFF);
    dr_cs_pkt0(cs, REG_A3XX_VPC_VARY_CYLWRAP_ENABLE_0, 2);
    dr_cs_emit(cs, 0);
    dr_cs_emit(cs, 0);

@@ -161,7 +161,7 @@ dr_a3xx_emit_buffers(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
    const uint32_t images = shader->slots.count[DR_SLOT_IMAGE];
    uint32_t table[align(DR_MAX_SSBOS * DR_A3XX_SSBO_DW +
                         DR_MAX_IMAGES * DR_A3XX_IMAGE_DW + 5 + DR_A3XX_CLAMP_DW +
-                        DR_A3XX_MAX_TEX * 4 +
+                        DR_A3XX_TEX_TABLE * 2 + DR_A3XX_MAX_TEX * 2 +
                         DR_MAX_UBOS, 4)];
 
    if (!alloc->size_vec4)
@@ -213,7 +213,7 @@ dr_a3xx_emit_buffers(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
    }
    if (shader->ms_sizes) {
       const uint32_t count = shader->slots.count[DR_SLOT_TEX];
-      for (uint32_t i = 0; i < MIN2(count, DR_A3XX_MAX_TEX); i++) {
+      for (uint32_t i = 0; i < MIN2(count, DR_A3XX_TEX_TABLE); i++) {
          const struct dr_image_desc *desc =
             dr_slot_desc(ds, &shader->slots.tex[i]);
          if (desc)
@@ -224,7 +224,7 @@ dr_a3xx_emit_buffers(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
    if (shader->tex_lods) {
       const uint32_t count = shader->slots.count[DR_SLOT_TEX];
       const uint32_t samplers = shader->slots.count[DR_SLOT_SAMP];
-      for (uint32_t i = 0; i < MIN2(count, DR_A3XX_MAX_TEX); i++) {
+      for (uint32_t i = 0; i < MIN2(count, DR_A3XX_TEX_TABLE); i++) {
          const struct dr_image_desc *desc =
             dr_slot_desc(ds, &shader->slots.tex[i]);
          if (desc)
@@ -350,7 +350,7 @@ dr_a3xx_update_arrays(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
       return false;
 
    const struct dr_slot_map *map = &shader->slots;
-   for (uint32_t i = 0; i < MIN2(map->count[DR_SLOT_TEX], DR_A3XX_MAX_TEX);
+   for (uint32_t i = 0; i < MIN2(map->count[DR_SLOT_TEX], DR_A3XX_TEX_TABLE);
         i++) {
       struct dr_image_view *view = dr_a3xx_array_view(
          dr_slot_desc(dr_cmd_descriptors(cmd, shader->vk.stage),
@@ -409,7 +409,57 @@ dr_a3xx_minified_textures(const struct dr_slot_map *map,
    return mask;
 }
 
-/* The textures and the samplers of a shader */
+/* Textures of a shader, within one half of the table of the TP */
+static void
+dr_a3xx_emit_tex_consts(struct dr_cs *cs,
+                        const struct dr_image_desc *const *descs,
+                        uint32_t first, uint32_t count, uint32_t off,
+                        uint32_t minified)
+{
+   const bool vs = off < DR_A3XX_FS_TEX_OFF;
+
+   dr_cs_pkt3(cs, CP_LOAD_STATE, 2 + count * DR_A3XX_TEX_CONST_DWORDS);
+   dr_cs_emit(cs, CP_LOAD_STATE_0_DST_OFF(off) |
+                  CP_LOAD_STATE_0_STATE_SRC(SS_DIRECT) |
+                  CP_LOAD_STATE_0_STATE_BLOCK(vs ? SB_VERT_TEX : SB_FRAG_TEX) |
+                  CP_LOAD_STATE_0_NUM_UNIT(count));
+   dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS));
+   for (uint32_t i = first; i < first + count; i++) {
+      dr_cs_emit(cs, descs[i]->view[0] |
+                     COND(minified & BITFIELD_BIT(i),
+                          A3XX_TEX_CONST_0_MIPLVLS(1)));
+      dr_cs_emit(cs, descs[i]->view[1]);
+      dr_cs_emit(cs, descs[i]->view[2] |
+                     A3XX_TEX_CONST_2_INDX(DR_A3XX_BASETABLE_SZ * i));
+      dr_cs_emit(cs, descs[i]->view[3]);
+   }
+
+   dr_cs_pkt3(cs, CP_LOAD_STATE, 2 + count * DR_A3XX_BASETABLE_SZ);
+   dr_cs_emit(cs, CP_LOAD_STATE_0_DST_OFF(DR_A3XX_BASETABLE_SZ * off) |
+                  CP_LOAD_STATE_0_STATE_SRC(SS_DIRECT) |
+                  CP_LOAD_STATE_0_STATE_BLOCK(vs ? SB_VERT_MIPADDR
+                                                 : SB_FRAG_MIPADDR) |
+                  CP_LOAD_STATE_0_NUM_UNIT(count * DR_A3XX_BASETABLE_SZ));
+   dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS));
+   for (uint32_t i = first; i < first + count; i++) {
+      const struct dr_image_view *view = dr_a3xx_array_view(descs[i]);
+
+      for (uint32_t n = 0; n < DR_A3XX_BASETABLE_SZ; n++) {
+         /* the second level is not read, but let it be somewhere */
+         const uint32_t l = (minified & BITFIELD_BIT(i)) ? 0 : n;
+
+         if (view && l < view->vk.level_count)
+            dr_cs_emit(cs, view->array.iova + dr_a3xx_array_offset(view, l));
+         else
+            dr_cs_emit(cs, descs[i]->view[DR_A3XX_TEX_CONST_DWORDS + l]);
+      }
+   }
+}
+
+/* The textures and the samplers of a shader.  The vertex shader has its
+ * textures first in the table, and the fragment shader must not need what
+ * they take.
+ */
 void
 dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
 {
@@ -420,7 +470,8 @@ dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
    const uint32_t off = vs ? 0 : DR_A3XX_FS_TEX_OFF;
    const enum adreno_state_block sb = vs ? SB_VERT_TEX : SB_FRAG_TEX;
    const uint32_t num_samp = MIN2(map->count[DR_SLOT_SAMP], DR_A3XX_MAX_TEX);
-   const uint32_t num_tex = MIN2(map->count[DR_SLOT_TEX], DR_A3XX_MAX_TEX);
+   const uint32_t num_tex =
+      MIN2(map->count[DR_SLOT_TEX], vs ? DR_A3XX_MAX_TEX : DR_A3XX_TEX_TABLE);
    static const struct dr_image_desc no_image;
    static const struct dr_sampler_desc no_sampler;
    const uint32_t minified =
@@ -467,8 +518,13 @@ dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
       }
    }
 
+   /* the last of the table when there are more than its half */
+   const uint32_t tex_off = vs ? 0 : MIN2(off, DR_A3XX_TEX_TABLE - num_tex);
+   if (!vs)
+      dr_a3xx_emit_fs_tex_offset(cs, tex_off);
+
    if (num_tex) {
-      const struct dr_image_desc *descs[DR_A3XX_MAX_TEX];
+      const struct dr_image_desc *descs[DR_A3XX_TEX_TABLE];
 
       for (uint32_t i = 0; i < num_tex; i++) {
          descs[i] = dr_slot_desc(ds, &map->tex[i]);
@@ -476,42 +532,12 @@ dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
             descs[i] = &no_image;
       }
 
-      dr_cs_pkt3(cs, CP_LOAD_STATE, 2 + num_tex * DR_A3XX_TEX_CONST_DWORDS);
-      dr_cs_emit(cs, CP_LOAD_STATE_0_DST_OFF(off) |
-                     CP_LOAD_STATE_0_STATE_SRC(SS_DIRECT) |
-                     CP_LOAD_STATE_0_STATE_BLOCK(sb) |
-                     CP_LOAD_STATE_0_NUM_UNIT(num_tex));
-      dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS));
-      for (uint32_t i = 0; i < num_tex; i++) {
-         dr_cs_emit(cs, descs[i]->view[0] |
-                        COND(minified & BITFIELD_BIT(i),
-                             A3XX_TEX_CONST_0_MIPLVLS(1)));
-         dr_cs_emit(cs, descs[i]->view[1]);
-         dr_cs_emit(cs, descs[i]->view[2] |
-                        A3XX_TEX_CONST_2_INDX(DR_A3XX_BASETABLE_SZ * i));
-         dr_cs_emit(cs, descs[i]->view[3]);
-      }
-
-      dr_cs_pkt3(cs, CP_LOAD_STATE, 2 + num_tex * DR_A3XX_BASETABLE_SZ);
-      dr_cs_emit(cs, CP_LOAD_STATE_0_DST_OFF(DR_A3XX_BASETABLE_SZ * off) |
-                     CP_LOAD_STATE_0_STATE_SRC(SS_DIRECT) |
-                     CP_LOAD_STATE_0_STATE_BLOCK(vs ? SB_VERT_MIPADDR
-                                                    : SB_FRAG_MIPADDR) |
-                     CP_LOAD_STATE_0_NUM_UNIT(num_tex * DR_A3XX_BASETABLE_SZ));
-      dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS));
-      for (uint32_t i = 0; i < num_tex; i++) {
-         const struct dr_image_view *view = dr_a3xx_array_view(descs[i]);
-
-         for (uint32_t n = 0; n < DR_A3XX_BASETABLE_SZ; n++) {
-            /* the second level is not read, but let it be somewhere */
-            const uint32_t l = (minified & BITFIELD_BIT(i)) ? 0 : n;
-
-            if (view && l < view->vk.level_count)
-               dr_cs_emit(cs, view->array.iova + dr_a3xx_array_offset(view, l));
-            else
-               dr_cs_emit(cs, descs[i]->view[DR_A3XX_TEX_CONST_DWORDS + l]);
-         }
-      }
+      /* each half of the table takes only the block of its stage */
+      const uint32_t first = tex_off < off ? off - tex_off : 0;
+      if (first)
+         dr_a3xx_emit_tex_consts(cs, descs, 0, first, tex_off, minified);
+      dr_a3xx_emit_tex_consts(cs, descs, first, num_tex - first,
+                              tex_off + first, minified);
    }
 
    if (border) {
