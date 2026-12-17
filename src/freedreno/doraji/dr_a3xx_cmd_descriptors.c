@@ -294,7 +294,13 @@ dr_a3xx_border_color(uint32_t *entry, const struct dr_sampler_desc *samp,
    for (uint32_t c = 0; c < 4; c++) {
       uint32_t native = c;
 
-      if (format != PIPE_FORMAT_NONE && !util_format_is_depth_or_stencil(format))
+      /* the stencil is read as the last of four, see
+       * dr_a3xx_view_descriptor()
+       */
+      if (format == PIPE_FORMAT_S8_UINT)
+         native = c == 0 ? PIPE_SWIZZLE_W : PIPE_SWIZZLE_NONE;
+      else if (format != PIPE_FORMAT_NONE &&
+               !util_format_is_depth_or_stencil(format))
          native = desc->swizzle[c];
       if (native > PIPE_SWIZZLE_W)
          continue;
