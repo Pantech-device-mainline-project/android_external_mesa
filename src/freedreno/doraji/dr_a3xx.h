@@ -221,6 +221,8 @@ void dr_a3xx_get_format_features(enum pipe_format format,
 /* dr_a3xx_cmd_draw.c */
 #define DR_A3XX_MAX_RTS 4
 enum adreno_rb_depth_format dr_a3xx_depth_format(enum pipe_format format);
+bool dr_a3xx_image_msaa_supported(
+   const VkPhysicalDeviceImageFormatInfo2 *info);
 void dr_a3xx_emit_snorm(struct dr_cs *cs);
 void dr_a3xx_emit_draw_init(struct dr_cs *cs);
 void dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd);

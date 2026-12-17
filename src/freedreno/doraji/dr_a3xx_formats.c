@@ -6,6 +6,8 @@
 
 /* The formats of a3xx, the table of gallium (fd3_format.c) */
 
+#include "vk_format.h"
+
 #include "dr_a3xx.h"
 
 /* Specifies the table of all the formats and their features. Also supplies
@@ -474,4 +476,42 @@ dr_a3xx_get_format_features(enum pipe_format format,
 
    /* nothing compressed is linear */
    *linear = compressed ? 0 : *optimal;
+}
+
+/* The RB hangs with more than a sample in the integers, the SNORM and the
+ * floats of 32 bits
+ */
+static bool
+dr_a3xx_format_msaa_supported(VkFormat vk_format)
+{
+   const enum pipe_format format = vk_format_to_pipe_format(vk_format);
+
+   return !util_format_is_pure_integer(format) &&
+          !util_format_is_snorm(format) &&
+          !(util_format_is_float(format) &&
+            util_format_get_max_channel_size(format) > 16);
+}
+
+/* Whether a color image may have 4 samples: not either when its views may be
+ * of such a format, which without a list of them they may, as each of the
+ * compatibility classes has integers
+ */
+bool
+dr_a3xx_image_msaa_supported(const VkPhysicalDeviceImageFormatInfo2 *info)
+{
+   if (!dr_a3xx_format_msaa_supported(info->format))
+      return false;
+   if (!(info->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT))
+      return true;
+
+   const VkImageFormatListCreateInfo *list =
+      vk_find_struct_const(info->pNext, IMAGE_FORMAT_LIST_CREATE_INFO);
+   if (!list || !list->viewFormatCount)
+      return false;
+
+   for (uint32_t i = 0; i < list->viewFormatCount; i++) {
+      if (!dr_a3xx_format_msaa_supported(list->pViewFormats[i]))
+         return false;
+   }
+   return true;
 }

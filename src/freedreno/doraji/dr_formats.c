@@ -356,16 +356,9 @@ dr_GetPhysicalDeviceImageFormatProperties2(
                            VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT))) {
       samples = limits->framebufferColorSampleCounts;
 
-      /* The RB of a3xx hangs with more than a sample in the integers, the
-       * SNORM and the floats of 32 bits
-       */
-      const enum pipe_format pformat = vk_format_to_pipe_format(info->format);
       if (pdev->info->chip == 3 &&
           (features & VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT) &&
-          (util_format_is_pure_integer(pformat) ||
-           util_format_is_snorm(pformat) ||
-           (util_format_is_float(pformat) &&
-            util_format_get_max_channel_size(pformat) > 16)))
+          !dr_a3xx_image_msaa_supported(info))
          samples = VK_SAMPLE_COUNT_1_BIT;
    }
 
