@@ -197,8 +197,9 @@ class A3xxGPUInfo(GPUInfo):
             cs_shared_mem_size = 32 * 1024,
             num_sp_cores = num_sp_cores,
             wave_granularity = 2,
-            # Per-SP pvtmem size the blob programs, in units of per-fiber size.
-            fibers_per_sp = 512,
+            # The blob has 512 of them, but measured on a330 the threads of
+            # FOUR_QUADS get past the end of that.
+            fibers_per_sp = 1024,
             threadsize_base = 8,
             # The blob has workgroups of up to 256 invocations with a barrier.
             max_waves = 32,
