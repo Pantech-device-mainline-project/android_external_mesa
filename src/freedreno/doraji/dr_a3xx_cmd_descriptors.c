@@ -312,6 +312,10 @@ dr_a3xx_border_color(uint32_t *entry, const struct dr_sampler_desc *samp,
       } else {
          entry[8 + native] = fui(samp->bcolor_value.float32[c]);
          half[native] = _mesa_float_to_half(samp->bcolor_value.float32[c]);
+         /* what an sRGB texture gives is the half below this one */
+         if (c < 3 && util_format_is_srgb(format) && half[native] &&
+             half[native] < _mesa_float_to_half(INFINITY))
+            half[native]++;
       }
    }
 }
