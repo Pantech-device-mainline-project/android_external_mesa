@@ -319,6 +319,8 @@ dr_a3xx_fs_output_format(enum pipe_format format)
    case PIPE_FORMAT_R16G16_FLOAT:
    case PIPE_FORMAT_R11G11B10_FLOAT:
       return RB_R16G16B16A16_FLOAT;
+   /* the blending does not get the alpha of the shader otherwise */
+   case PIPE_FORMAT_R8_UNORM:
    case PIPE_FORMAT_L8_UNORM:
       return RB_R8G8B8A8_UNORM;
    default:
