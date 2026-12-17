@@ -135,6 +135,63 @@ load_image(nir_builder *b, nir_def *index, uint32_t table_dword,
                              .base = table_dword + first);
 }
 
+/* The places and the sizes of the channels of R11G11B10_FLOAT, and of their
+ * mantissas
+ */
+static const struct {
+   uint8_t shift, bits, mantissa;
+} r11g11b10[3] = { { 0, 11, 6 }, { 11, 11, 6 }, { 22, 10, 5 } };
+
+/* The conversions from and to the halves take the denormals for zero.  Those
+ * of the small floats are fixed point, and no denormals as floats.
+ */
+static nir_def *
+unpack_rgba(nir_builder *b, nir_def *packed, enum pipe_format format)
+{
+   nir_def *rgba = nir_format_unpack_rgba(b, packed, format);
+
+   if (format != PIPE_FORMAT_R11G11B10_FLOAT)
+      return rgba;
+
+   for (uint32_t c = 0; c < 3; c++) {
+      const uint32_t m = r11g11b10[c].mantissa;
+      nir_def *chan = nir_ubitfield_extract_imm(
+         b, packed, r11g11b10[c].shift, r11g11b10[c].bits);
+      nir_def *value =
+         nir_bcsel(b, nir_ult_imm(b, chan, 1 << m),
+                   nir_fmul_imm(b, nir_u2f32(b, chan), ldexp(1.0, -14 - (int)m)),
+                   nir_channel(b, rgba, c));
+      rgba = nir_vector_insert_imm(b, rgba, value, c);
+   }
+
+   return rgba;
+}
+
+static nir_def *
+pack_rgba(nir_builder *b, enum pipe_format format, nir_def *rgba)
+{
+   nir_def *packed = nir_format_pack_rgba(b, format, rgba);
+
+   if (format != PIPE_FORMAT_R11G11B10_FLOAT)
+      return packed;
+
+   for (uint32_t c = 0; c < 3; c++) {
+      const uint32_t m = r11g11b10[c].mantissa;
+      nir_def *value = nir_channel(b, rgba, c);
+      nir_def *small = nir_iand(b, nir_fgt_imm(b, value, 0.0),
+                                nir_flt_imm(b, value, ldexp(1.0, -14)));
+      nir_def *chan = nir_f2u32(b, nir_fmul_imm(b, value,
+                                                ldexp(1.0, 14 + (int)m)));
+      /* zero from the conversion */
+      packed = nir_ior(b, packed,
+                       nir_bcsel(b, small,
+                                 nir_ishl_imm(b, chan, r11g11b10[c].shift),
+                                 nir_imm_int(b, 0)));
+   }
+
+   return packed;
+}
+
 static bool
 lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
@@ -231,7 +288,7 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *data)
                                             .align_mul = bytes));
       break;
    case nir_intrinsic_image_store: {
-      nir_def *value = nir_format_pack_rgba(b, format, intr->src[3].ssa);
+      nir_def *value = pack_rgba(b, format, intr->src[3].ssa);
       nir_store_global(b, nir_u2uN(b, nir_trim_vector(b, value, comps), bits),
                        addr, .access = nir_intrinsic_access(intr),
                        .align_mul = bytes);
@@ -257,7 +314,7 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 
    result = nir_if_phi(b, result, zero);
    if (intr->intrinsic == nir_intrinsic_image_load) {
-      result = nir_format_unpack_rgba(b, result, format);
+      result = unpack_rgba(b, result, format);
       result = nir_trim_vector(b, result, intr->def.num_components);
    }
    nir_def_replace(&intr->def, result);
