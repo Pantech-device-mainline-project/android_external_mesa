@@ -528,13 +528,7 @@ gather_texel(nir_builder *b, const nir_tex_instr *tg4, nir_def *coord)
                 tg4->def.bit_size);
    nir_builder_instr_insert(b, &tex->instr);
 
-   /* the direction of a cube is not at the center exactly: the filter has a
-    * little of the comparisons next to it
-    */
-   if (tg4->is_shadow)
-      return nir_fround_even(b, nir_channel(b, &tex->def, 0));
-
-   return nir_channel(b, &tex->def, tg4->component);
+   return nir_channel(b, &tex->def, tg4->is_shadow ? 0 : tg4->component);
 }
 
 static bool
@@ -619,10 +613,17 @@ lower_gather(nir_builder *b, nir_tex_instr *tex, void *data)
          nir_def *m = nir_bcsel(b, nir_flt_imm(b, sign, 0.0f),
                                 nir_imm_float(b, -1.0f),
                                 nir_imm_float(b, 1.0f));
-         nir_def *dx = nir_vec3(b, m, nir_fneg(b, t),
+         /* of the next face it is as far from the edge on the other side:
+          * 1 - d once divided by the 1 + d it is past by
+          */
+         nir_def *past = nir_fmax(b, nir_channel(b, grow, 0),
+                                  nir_channel(b, grow, 1));
+         nir_def *major =
+            nir_fmul(b, m, nir_fmul(b, past, nir_fsub_imm(b, 2.0f, past)));
+         nir_def *dx = nir_vec3(b, major, nir_fneg(b, t),
                                 nir_fneg(b, nir_fmul(b, s, m)));
-         nir_def *dy = nir_vec3(b, s, m, nir_fmul(b, t, m));
-         nir_def *dz = nir_vec3(b, nir_fmul(b, s, m), nir_fneg(b, t), m);
+         nir_def *dy = nir_vec3(b, s, major, nir_fmul(b, t, m));
+         nir_def *dz = nir_vec3(b, nir_fmul(b, s, m), nir_fneg(b, t), major);
          at = nir_bcsel(b, axis[2], dz, nir_bcsel(b, axis[1], dy, dx));
       }
       if (tex->is_array) {
