@@ -335,12 +335,13 @@ void
 dr_a3xx_image_storage_desc(uint32_t *d, const struct dr_image_view *view,
                            const struct dr_image *image)
 {
-   const struct fdl_layout *layout = &image->layout[0];
+   const uint32_t plane = dr_image_view_plane(view);
+   const struct fdl_layout *layout = &image->layout[plane];
    const uint32_t level = view->vk.base_mip_level;
    const bool is_3d = view->vk.view_type == VK_IMAGE_VIEW_TYPE_3D;
 
-   d[DR_A3XX_IMAGE_IOVA] =
-      dr_image_iova(image, level, is_3d ? 0 : view->vk.base_array_layer);
+   d[DR_A3XX_IMAGE_IOVA] = dr_image_plane_iova(
+      image, plane, level, is_3d ? 0 : view->vk.base_array_layer);
    d[DR_A3XX_IMAGE_PITCH] = fdl_pitch(layout, level);
    d[DR_A3XX_IMAGE_SLICE] = fdl_layer_stride(layout, level);
    d[DR_A3XX_IMAGE_WIDTH] =

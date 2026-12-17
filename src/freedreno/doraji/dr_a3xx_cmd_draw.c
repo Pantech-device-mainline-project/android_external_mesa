@@ -112,7 +112,8 @@ dr_a3xx_window_height(const struct dr_render_state *r)
 
       const struct dr_image *image =
          container_of(r->color[i]->vk.image, struct dr_image, vk);
-      if (fdl_pitch(&image->layout[0], r->color[i]->vk.base_mip_level) * 4 >
+      if (fdl_pitch(&image->layout[dr_image_view_plane(r->color[i])],
+                    r->color[i]->vk.base_mip_level) * 4 >
           DR_A3XX_MAX_COLOR_PITCH)
          return 4;
    }
@@ -147,7 +148,8 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
       if (view) {
          const struct dr_image *image =
             container_of(view->vk.image, struct dr_image, vk);
-         const struct fdl_layout *layout = &image->layout[0];
+         const uint32_t plane = dr_image_view_plane(view);
+         const struct fdl_layout *layout = &image->layout[plane];
          const uint32_t level = view->vk.base_mip_level;
          const enum pipe_format format = view->format;
 
@@ -163,8 +165,8 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
             A3XX_RB_MRT_BUF_INFO_COLOR_SWAP(dr_a3xx_pipe2swap(format)) |
             COND(util_format_is_srgb(format), A3XX_RB_MRT_BUF_INFO_COLOR_SRGB);
          /* what has samples is in tiles */
-         base = dr_image_iova(image, level,
-                              view->vk.base_array_layer + r->view) +
+         base = dr_image_plane_iova(image, plane, level,
+                                    view->vk.base_array_layer + r->view) +
                 wy * fdl_pitch(layout, level) + wx * 4 * layout->cpp;
          output = A3XX_SP_FS_IMAGE_OUTPUT_REG_MRTFORMAT(
             dr_a3xx_fs_output_format(format));
@@ -973,8 +975,10 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
             written && (dyn->cb.color_write_enables & BITFIELD_BIT(i))
                ? att->write_mask : 0;
 
-         pitch = fdl_pitch(&image->layout[0], r->color[i]->vk.base_mip_level) /
-                 image->layout[0].cpp;
+         const struct fdl_layout *layout =
+            &image->layout[dr_image_view_plane(r->color[i])];
+         pitch = fdl_pitch(layout, r->color[i]->vk.base_mip_level) /
+                 layout->cpp;
 
          control = A3XX_RB_MRT_CONTROL_COMPONENT_ENABLE(write_mask) |
                    A3XX_RB_MRT_CONTROL_ROP_CODE(

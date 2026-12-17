@@ -131,6 +131,16 @@ dr_image_iova(const struct dr_image *image, uint32_t level, uint32_t layer)
    return dr_image_plane_iova(image, 0, level, layer);
 }
 
+/* the plane a view of one aspect is of */
+static inline uint32_t
+dr_image_view_plane(const struct dr_image_view *view)
+{
+   const struct dr_image *image =
+      container_of(view->vk.image, struct dr_image, vk);
+
+   return dr_image_aspect_plane(image, view->vk.aspects);
+}
+
 #if DETECT_OS_ANDROID
 struct AHardwareBuffer;
 VkResult dr_image_ahb_layout(struct dr_device *dev, struct dr_image *image,

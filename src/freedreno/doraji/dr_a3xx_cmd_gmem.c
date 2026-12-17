@@ -117,8 +117,9 @@ dr_a3xx_sysmem_pitch(const struct dr_render_state *r)
 
    const struct dr_image *image =
       container_of(view->vk.image, struct dr_image, vk);
-   return fdl_pitch(&image->layout[0], view->vk.base_mip_level) /
-          image->layout[0].cpp;
+   const struct fdl_layout *layout =
+      &image->layout[dr_image_view_plane(view)];
+   return fdl_pitch(layout, view->vk.base_mip_level) / layout->cpp;
 }
 
 /* Of an attachment in GMEM; 0 for what is not there */
