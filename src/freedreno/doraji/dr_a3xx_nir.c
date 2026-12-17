@@ -1259,7 +1259,11 @@ build_sample_mask_in(nir_builder *b, struct sample_state *state)
                        nir_ior_imm(b, mask, 1u << i), mask);
    }
    /* it is run for one at least */
-   return nir_bcsel(b, nir_ieq_imm(b, mask, 0), nir_imm_int(b, 0xf), mask);
+   mask = nir_bcsel(b, nir_ieq_imm(b, mask, 0), nir_imm_int(b, 0xf), mask);
+   /* without those the pipeline has turned off */
+   return nir_iand(b, mask, nir_load_const_ir3(
+                               b, 1, 32, nir_imm_int(b, 0),
+                               .base = state->options.window_dword + 2));
 }
 
 static nir_def *

@@ -293,7 +293,9 @@ struct dr_a3xx_sample_options {
    bool msaa;
    /* run for each of them */
    bool per_sample;
-   /* where in the constants the window is: dr_render_state::window */
+   /* where in the constants the window is, dr_render_state::window, and the
+    * mask of the samples of the pipeline
+    */
    uint32_t window_dword;
    /* and the sample: its number, and its place off the center */
    uint32_t sample_dword;

@@ -160,7 +160,7 @@ dr_a3xx_emit_buffers(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
    const uint32_t ssbos = shader->slots.count[DR_SLOT_SSBO];
    const uint32_t images = shader->slots.count[DR_SLOT_IMAGE];
    uint32_t table[align(DR_MAX_SSBOS * DR_A3XX_SSBO_DW +
-                        DR_MAX_IMAGES * DR_A3XX_IMAGE_DW + 5 + DR_A3XX_CLAMP_DW +
+                        DR_MAX_IMAGES * DR_A3XX_IMAGE_DW + 6 + DR_A3XX_CLAMP_DW +
                         DR_A3XX_TEX_TABLE * 2 + DR_A3XX_MAX_TEX * 2 +
                         DR_MAX_UBOS, 4)];
 
@@ -185,6 +185,7 @@ dr_a3xx_emit_buffers(struct dr_cmd_buffer *cmd, const struct dr_shader *shader,
    if (shader->ms_window) {
       *next++ = fui(cmd->state.render.window[0]);
       *next++ = fui(cmd->state.render.window[1]);
+      *next++ = cmd->vk.dynamic_graphics_state.ms.sample_mask;
    }
    if (shader->ms_sample) {
       float offset[2];

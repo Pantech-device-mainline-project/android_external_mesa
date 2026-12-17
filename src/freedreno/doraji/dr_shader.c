@@ -583,7 +583,7 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    shader->ms_sizes = a3xx && dr_a3xx_nir_has_tex_ms(nir);
    shader->tex_lods = a3xx && dr_a3xx_nir_has_tex_lod(nir);
    const uint32_t ms_draw_dw =
-      (shader->ms_window ? 2 : 0) + (shader->ms_sample ? 3 : 0) +
+      (shader->ms_window ? 3 : 0) + (shader->ms_sample ? 3 : 0) +
       (shader->clamps_depth ? DR_A3XX_CLAMP_DW : 0);
    const uint32_t lods_dw = ms_draw_dw +
       (shader->ms_sizes ? shader->slots.count[DR_SLOT_TEX] : 0);
@@ -707,7 +707,7 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
          .msaa = shader->ms_window,
          .per_sample = shader->ms_sample,
          .window_dword = dword,
-         .sample_dword = dword + 2,
+         .sample_dword = dword + 3,
       };
       NIR_PASS(_, nir, dr_a3xx_nir_lower_samples, &sample_options);
    }
