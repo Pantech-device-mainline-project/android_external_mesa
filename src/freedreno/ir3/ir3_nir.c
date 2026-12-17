@@ -1203,6 +1203,47 @@ ir3_nir_lower_io(nir_shader *s)
 /**
  * Late passes that need to be done after pscreen->finalize_nir()
  */
+/* dsx and dsy of a3xx drop the last bits of a 32b float, which are most of
+ * what is left of the difference: take that of the bits they have all of, and
+ * add that of the rest.
+ */
+static bool
+lower_ddx_a3xx(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   switch (intr->intrinsic) {
+   case nir_intrinsic_ddx:
+   case nir_intrinsic_ddx_coarse:
+   case nir_intrinsic_ddx_fine:
+   case nir_intrinsic_ddy:
+   case nir_intrinsic_ddy_coarse:
+   case nir_intrinsic_ddy_fine:
+      break;
+   default:
+      return false;
+   }
+
+   if (intr->def.bit_size != 32)
+      return false;
+
+   b->cursor = nir_before_instr(&intr->instr);
+   b->fp_math_ctrl = nir_fp_exact;
+
+   nir_def *src = intr->src[0].ssa;
+   nir_def *high = nir_iand_imm(b, src, 0xffffff00);
+   nir_def *low = nir_fsub(b, src, high);
+
+   nir_intrinsic_instr *rest =
+      nir_instr_as_intrinsic(nir_instr_clone(b->shader, &intr->instr));
+   nir_builder_instr_insert(b, &rest->instr);
+   nir_src_rewrite(&rest->src[0], low);
+   nir_src_rewrite(&intr->src[0], high);
+
+   b->cursor = nir_after_instr(&intr->instr);
+   nir_def *sum = nir_fadd(b, &intr->def, &rest->def);
+   nir_def_rewrite_uses_after(&intr->def, sum);
+   return true;
+}
+
 void
 ir3_nir_post_finalize(struct ir3_shader *shader)
 {
@@ -1260,6 +1301,11 @@ ir3_nir_post_finalize(struct ir3_shader *shader)
 
       /* This should come after input lowering, to opportunistically lower non-mediump outputs. */
       NIR_PASS(_, s, nir_lower_mediump_io, nir_var_shader_out, 0, false);
+   }
+
+   if (compiler->gen == 3 && s->info.stage == MESA_SHADER_FRAGMENT) {
+      NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_ddx_a3xx,
+               nir_metadata_control_flow, NULL);
    }
 
    {
