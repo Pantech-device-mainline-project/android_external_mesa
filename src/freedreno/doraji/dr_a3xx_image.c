@@ -250,10 +250,11 @@ dr_a3xx_view_descriptor(const struct dr_image_view *view,
                             COND(dr_a3xx_wide_ms(layout), DR_A3XX_MS_SIZE_WIDE);
    if (layout->nr_samples > 1) {
       /* The fetches from large ones of other sizes are off by a texel at
-       * times. The shaders check the size.
+       * times. The shaders check the size. At least a whole tile, they
+       * turn the rows and the columns of the tiles around.
        */
-      width = util_next_power_of_two(width * layout->nr_samples);
-      height = util_next_power_of_two(height);
+      width = util_next_power_of_two(MAX2(width, 4) * layout->nr_samples);
+      height = util_next_power_of_two(MAX2(height, 4));
    }
 
    unsigned char swiz[4];
