@@ -479,39 +479,70 @@ dr_a3xx_get_format_features(enum pipe_format format,
 }
 
 /* The RB hangs with more than a sample in the integers, the SNORM and the
- * floats of 32 bits
+ * floats of 32 bits.  It is the SP that converts what the shader writes, the
+ * RB takes it as of the UNORM of the same size as well.  Not so with channels
+ * of 32 bits, nor with the integers of 10: the shader writes the former as
+ * two of 16 and the latter as UNORM, see dr_a3xx_nir_ms_outputs().
  */
-static bool
-dr_a3xx_format_msaa_supported(VkFormat vk_format)
+enum pipe_format
+dr_a3xx_ms_output(enum pipe_format format)
 {
-   const enum pipe_format format = vk_format_to_pipe_format(vk_format);
-
-   return !util_format_is_pure_integer(format) &&
-          !util_format_is_snorm(format) &&
-          !(util_format_is_float(format) &&
-            util_format_get_max_channel_size(format) > 16);
+   switch (format) {
+   case PIPE_FORMAT_R32_FLOAT:
+   case PIPE_FORMAT_R32_UINT:
+   case PIPE_FORMAT_R32_SINT:
+      return PIPE_FORMAT_R16G16_UINT;
+   case PIPE_FORMAT_R32G32_FLOAT:
+   case PIPE_FORMAT_R32G32_UINT:
+   case PIPE_FORMAT_R32G32_SINT:
+      return PIPE_FORMAT_R16G16B16A16_UINT;
+   case PIPE_FORMAT_R10G10B10A2_UINT:
+      return PIPE_FORMAT_R10G10B10A2_UNORM;
+   case PIPE_FORMAT_B10G10R10A2_UINT:
+      return PIPE_FORMAT_B10G10R10A2_UNORM;
+   default:
+      return format;
+   }
 }
 
-/* Whether a color image may have 4 samples: not either when its views may be
- * of such a format, which without a list of them they may, as each of the
- * compatibility classes has integers
+/* That of the RB, with samples */
+enum a3xx_color_fmt
+dr_a3xx_ms_color(enum pipe_format format)
+{
+   const enum a3xx_color_fmt color = dr_a3xx_pipe2color(format);
+
+   switch (color) {
+   case RB_R8G8B8A8_SNORM:
+   case RB_R8G8B8A8_UINT:
+   case RB_R8G8B8A8_SINT:
+      return RB_R8G8B8A8_UNORM;
+   case RB_R8G8_SNORM:
+   case RB_R8G8_UINT:
+   case RB_R8G8_SINT:
+      return RB_R8G8_UNORM;
+   case RB_R16_SNORM:
+   case RB_R16_UINT:
+   case RB_R16_SINT:
+      return RB_R16_UNORM;
+   case RB_R16G16_SNORM:
+   case RB_R16G16_UINT:
+   case RB_R16G16_SINT:
+      return RB_R16G16_UNORM;
+   case RB_R16G16B16A16_SNORM:
+   case RB_R16G16B16A16_UINT:
+   case RB_R16G16B16A16_SINT:
+      return RB_R16G16B16A16_UNORM;
+   default:
+      return color;
+   }
+}
+
+/* Whether a color image may have 4 samples: there is nothing to take the place
+ * of the formats of 128 bits.  The views of one are of formats of its size.
  */
 bool
 dr_a3xx_image_msaa_supported(const VkPhysicalDeviceImageFormatInfo2 *info)
 {
-   if (!dr_a3xx_format_msaa_supported(info->format))
-      return false;
-   if (!(info->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT))
-      return true;
-
-   const VkImageFormatListCreateInfo *list =
-      vk_find_struct_const(info->pNext, IMAGE_FORMAT_LIST_CREATE_INFO);
-   if (!list || !list->viewFormatCount)
-      return false;
-
-   for (uint32_t i = 0; i < list->viewFormatCount; i++) {
-      if (!dr_a3xx_format_msaa_supported(list->pViewFormats[i]))
-         return false;
-   }
-   return true;
+   return util_format_get_blocksizebits(
+             vk_format_to_pipe_format(info->format)) <= 64;
 }

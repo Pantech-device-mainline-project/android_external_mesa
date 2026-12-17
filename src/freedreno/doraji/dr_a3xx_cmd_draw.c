@@ -152,7 +152,9 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
          const uint32_t plane = dr_image_view_plane(view);
          const struct fdl_layout *layout = &image->layout[plane];
          const uint32_t level = view->vk.base_mip_level;
-         const enum pipe_format format = view->format;
+         const bool msaa = r->samples > VK_SAMPLE_COUNT_1_BIT;
+         const enum pipe_format format =
+            msaa ? dr_a3xx_ms_output(view->format) : view->format;
 
          /* the pitch of the tiles is of a row of them, of 4 rows of texels */
          const uint32_t buf_pitch =
@@ -160,7 +162,8 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
                  DR_A3XX_MAX_COLOR_PITCH);
 
          buf_info =
-            A3XX_RB_MRT_BUF_INFO_COLOR_FORMAT(dr_a3xx_pipe2color(format)) |
+            A3XX_RB_MRT_BUF_INFO_COLOR_FORMAT(
+               msaa ? dr_a3xx_ms_color(format) : dr_a3xx_pipe2color(format)) |
             A3XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(layout->tile_mode) |
             A3XX_RB_MRT_BUF_INFO_COLOR_BUF_PITCH(buf_pitch) |
             A3XX_RB_MRT_BUF_INFO_COLOR_SWAP(dr_a3xx_pipe2swap(format)) |
@@ -576,9 +579,11 @@ dr_a3xx_emit_program(struct dr_cmd_buffer *cmd, const struct dr_a3xx_stage *s_vs
    dr_cs_pkt0(cs, REG_A3XX_SP_FS_MRT_REG(0), DR_A3XX_MAX_RTS);
    for (uint32_t i = 0; i < DR_A3XX_MAX_RTS; i++) {
       const uint32_t reg = ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + i);
-      const enum pipe_format format =
+      enum pipe_format format =
          i < nr ? vk_format_to_pipe_format(r->color_format[i])
                 : PIPE_FORMAT_NONE;
+      if (r->samples > VK_SAMPLE_COUNT_1_BIT)
+         format = dr_a3xx_ms_output(format);
 
       dr_cs_emit(cs, A3XX_SP_FS_MRT_REG_REGID(reg) |
                      COND(reg & HALF_REG_ID,
@@ -975,9 +980,13 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
          /* what the shader does not write would get what is in r0 */
          const bool written =
             VALIDREG(ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + i));
-         const uint32_t write_mask =
+         uint32_t write_mask =
             written && (dyn->cb.color_write_enables & BITFIELD_BIT(i))
                ? att->write_mask : 0;
+         /* two for each channel, see dr_a3xx_ms_output() */
+         if (r->samples > VK_SAMPLE_COUNT_1_BIT &&
+             util_format_get_max_channel_size(format) == 32)
+            write_mask = (write_mask & 1) * 0x3 | (write_mask >> 1 & 1) * 0xc;
 
          const struct fdl_layout *layout =
             &image->layout[dr_image_view_plane(r->color[i])];

@@ -18,6 +18,7 @@
 
 #include "util/blob.h"
 #include "util/mesa-blake3.h"
+#include "vk_format.h"
 #include "vk_nir_convert_ycbcr.h"
 #include "vk_pipeline.h"
 
@@ -167,16 +168,36 @@ struct dr_compile_state {
    uint8_t clip_count, cull_count;
    bool depth_clamp;
    bool has_fs;
+   struct dr_a3xx_ms_targets ms_targets;
 };
 
 static struct dr_compile_state
 dr_compile_state(const struct vk_graphics_pipeline_state *state)
 {
+   struct dr_a3xx_ms_targets ms_targets = { 0 };
+
+   if (state && state->ms && state->ms->rasterization_samples != 1 &&
+       state->rp) {
+      for (uint32_t i = 0; i < MIN2(state->rp->color_attachment_count, 8);
+           i++) {
+         const enum pipe_format format =
+            vk_format_to_pipe_format(state->rp->color_attachment_formats[i]);
+
+         if (dr_a3xx_ms_output(format) == format)
+            continue;
+         if (util_format_get_max_channel_size(format) == 32)
+            ms_targets.split32 |= BITFIELD_BIT(i);
+         else
+            ms_targets.unorm10 |= BITFIELD_BIT(i);
+      }
+   }
+
    return (struct dr_compile_state) {
       .multiview = state && state->mv && state->mv->view_mask,
       .sample_shading = state && state->ms && state->ms->sample_shading_enable,
       .msaa = state && state->ms && state->ms->rasterization_samples != 1,
       .depth_clamp = state && state->rs && state->rs->depth_clamp_enable,
+      .ms_targets = ms_targets,
    };
 }
 
@@ -710,6 +731,7 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
          .sample_dword = dword + 3,
       };
       NIR_PASS(_, nir, dr_a3xx_nir_lower_samples, &sample_options);
+      NIR_PASS(_, nir, dr_a3xx_nir_ms_outputs, &cstate->ms_targets);
    }
 
    NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_push_constant,

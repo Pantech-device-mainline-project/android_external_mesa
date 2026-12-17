@@ -209,6 +209,8 @@ enum a3xx_tex_fmt dr_a3xx_pipe2tex(enum pipe_format format);
 enum a3xx_color_fmt dr_a3xx_pipe2color(enum pipe_format format);
 enum a3xx_color_swap dr_a3xx_pipe2swap(enum pipe_format format);
 enum a3xx_color_fmt dr_a3xx_fs_output_format(enum pipe_format format);
+enum pipe_format dr_a3xx_ms_output(enum pipe_format format);
+enum a3xx_color_fmt dr_a3xx_ms_color(enum pipe_format format);
 uint32_t dr_a3xx_tex_swiz(enum pipe_format format, unsigned swizzle_r,
                           unsigned swizzle_g, unsigned swizzle_b,
                           unsigned swizzle_a);
@@ -323,6 +325,16 @@ enum {
 };
 
 bool dr_a3xx_nir_drop_early_depth(struct nir_shader *nir);
+
+/* The color targets with samples of which the format is not what the shader
+ * writes, see dr_a3xx_ms_output()
+ */
+struct dr_a3xx_ms_targets {
+   uint8_t split32; /* two channels of 16 bits for each of 32 */
+   uint8_t unorm10;
+};
+bool dr_a3xx_nir_ms_outputs(struct nir_shader *nir,
+                            const struct dr_a3xx_ms_targets *targets);
 void dr_a3xx_nir_write_z(struct nir_shader *nir);
 void dr_a3xx_nir_clamp_depth(struct nir_shader *nir, uint32_t dword);
 bool dr_a3xx_nir_lower_tex_buf(struct nir_shader *nir);

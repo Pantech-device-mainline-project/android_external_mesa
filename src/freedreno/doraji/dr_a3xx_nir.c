@@ -1773,3 +1773,74 @@ dr_a3xx_nir_fold_workgroup(nir_shader *nir)
    }
    return true;
 }
+
+static bool
+lower_ms_output(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   const struct dr_a3xx_ms_targets *targets = data;
+
+   if (intr->intrinsic != nir_intrinsic_store_output)
+      return false;
+
+   nir_io_semantics io = nir_intrinsic_io_semantics(intr);
+   if (io.location < FRAG_RESULT_DATA0 || io.location > FRAG_RESULT_DATA7)
+      return false;
+
+   const uint32_t target = BITFIELD_BIT(io.location - FRAG_RESULT_DATA0);
+   const bool split = targets->split32 & target;
+   if (!split && !(targets->unorm10 & target))
+      return false;
+
+   const uint32_t component = nir_intrinsic_component(intr);
+   const uint32_t write_mask = nir_intrinsic_write_mask(intr);
+   const nir_alu_type type =
+      nir_alu_type_get_base_type(nir_intrinsic_src_type(intr));
+   nir_def *value = intr->src[0].ssa;
+   nir_def *comps[4];
+   uint32_t count = 0, mask = 0;
+
+   b->cursor = nir_before_instr(&intr->instr);
+   if (value->bit_size != 32)
+      value = nir_convert_to_bit_size(b, value, type, 32);
+
+   for (uint32_t c = 0; c < value->num_components; c++) {
+      nir_def *chan = nir_channel(b, value, c);
+
+      if (!split) {
+         comps[count++] = nir_fdiv_imm(b, nir_u2f32(b, chan),
+                                       component + c == 3 ? 3.0 : 1023.0);
+         mask |= write_mask & BITFIELD_BIT(c);
+      } else if (component + c < 2) {
+         comps[count++] = nir_iand_imm(b, chan, 0xffff);
+         comps[count++] = nir_ushr_imm(b, chan, 16);
+         mask |= write_mask & BITFIELD_BIT(c) ? 0x3 << c * 2 : 0;
+      }
+   }
+   if (!count) {
+      nir_instr_remove(&intr->instr);
+      return true;
+   }
+
+   /* all of the bits are needed */
+   io.medium_precision = false;
+   nir_store_output(b, nir_vec(b, comps, count), intr->src[1].ssa,
+                    .base = nir_intrinsic_base(intr), .write_mask = mask,
+                    .component = split ? component * 2 : component,
+                    .src_type = split ? nir_type_uint32 : nir_type_float32,
+                    .io_semantics = io);
+   nir_instr_remove(&intr->instr);
+   return true;
+}
+
+/* What the RB does not take with samples, see dr_a3xx_ms_output() */
+bool
+dr_a3xx_nir_ms_outputs(nir_shader *nir,
+                       const struct dr_a3xx_ms_targets *targets)
+{
+   if (!targets->split32 && !targets->unorm10)
+      return false;
+
+   return nir_shader_intrinsics_pass(nir, lower_ms_output,
+                                     nir_metadata_control_flow,
+                                     (void *)targets);
+}
