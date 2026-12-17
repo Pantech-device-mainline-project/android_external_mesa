@@ -25,6 +25,19 @@
  * The render pass
  */
 
+/* The first bit is the snorm of the VFD, the TP and the SP: with it that is
+ * (2 * c + 1) / (2^n - 1), as OpenGL had it before 4.2 and as the OpenGL driver
+ * leaves it.
+ */
+void
+dr_a3xx_emit_snorm(struct dr_cs *cs)
+{
+   dr_cs_reg0(cs, REG_A3XX_UNKNOWN_0E43, 0);
+   dr_cs_reg0(cs, REG_A3XX_UNKNOWN_0F03, 0);
+   dr_cs_reg0(cs, REG_A3XX_UNKNOWN_0EE0, 2);
+   dr_cs_reg0(cs, REG_A3XX_UNKNOWN_0C3D, 1);
+}
+
 /* What the draws need that they do not write themselves */
 void
 dr_a3xx_emit_draw_init(struct dr_cs *cs)
@@ -46,13 +59,7 @@ dr_a3xx_emit_draw_init(struct dr_cs *cs)
    dr_cs_pkt0(cs, REG_A3XX_VPC_VARY_CYLWRAP_ENABLE_0, 2);
    dr_cs_emit(cs, 0);
    dr_cs_emit(cs, 0);
-   /* The first bit is the snorm of the VFD, the TP and the SP: with it that is
-    * (2 * c + 1) / (2^n - 1), as OpenGL had it before 4.2.
-    */
-   dr_cs_reg0(cs, REG_A3XX_UNKNOWN_0E43, 0);
-   dr_cs_reg0(cs, REG_A3XX_UNKNOWN_0F03, 0);
-   dr_cs_reg0(cs, REG_A3XX_UNKNOWN_0EE0, 2);
-   dr_cs_reg0(cs, REG_A3XX_UNKNOWN_0C3D, 1);
+   dr_a3xx_emit_snorm(cs);
    dr_cs_reg0(cs, REG_A3XX_HLSQ_PERFCOUNTER0_SELECT, 0);
    dr_cs_pkt0(cs, REG_A3XX_HLSQ_CONST_VSPRESV_RANGE_REG, 2);
    dr_cs_emit(cs, 0);

@@ -152,6 +152,7 @@ dr_a3xx_dispatch(struct dr_cmd_buffer *cmd, const uint32_t base[3],
    dr_cs_emit(cs, A3XX_UCHE_CACHE_INVALIDATE1_REG_OPCODE(INVALIDATE) |
                   A3XX_UCHE_CACHE_INVALIDATE1_REG_ENTIRE_CACHE);
 
+   dr_a3xx_emit_snorm(cs);
    dr_cs_reg0(cs, REG_A3XX_RB_MSAA_CONTROL, A3XX_RB_MSAA_CONTROL_DISABLE);
    dr_cs_reg0(cs, REG_A3XX_RB_DEPTH_CONTROL, 0);
    dr_cs_pkt0(cs, REG_A3XX_RB_MODE_CONTROL, 2);
