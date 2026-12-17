@@ -475,6 +475,16 @@ dr_a3xx_tex_filter(VkFilter filter, bool aniso)
    return A3XX_TEX_NEAREST;
 }
 
+/* The ends of the levels in 4.6 fixed point.  What is above zero stays there,
+ * it tells the minification from the magnification: for the hardware from two
+ * of the smallest steps on.
+ */
+static float
+dr_a3xx_tex_lod(float lod)
+{
+   return lod > 0.0f ? CLAMP(lod, 2.0f / 64.0f, 1023.0f / 64.0f) : 0.0f;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL
 dr_a3xx_CreateSampler(VkDevice _device, const VkSamplerCreateInfo *pCreateInfo,
                       const VkAllocationCallbacks *pAllocator,
@@ -515,8 +525,8 @@ dr_a3xx_CreateSampler(VkDevice _device, const VkSamplerCreateInfo *pCreateInfo,
            A3XX_TEX_SAMP_0_COMPARE_FUNC(state.compare_op));
    desc->samp[1] =
       A3XX_TEX_SAMP_1_LOD_BIAS(CLAMP(state.mip_lod_bias, -16.0f, max_lod)) |
-      A3XX_TEX_SAMP_1_MIN_LOD(CLAMP(state.min_lod, 0.0f, max_lod)) |
-      A3XX_TEX_SAMP_1_MAX_LOD(CLAMP(state.max_lod, 0.0f, max_lod));
+      A3XX_TEX_SAMP_1_MIN_LOD(dr_a3xx_tex_lod(state.min_lod)) |
+      A3XX_TEX_SAMP_1_MAX_LOD(dr_a3xx_tex_lod(state.max_lod));
 
    /* put in the order of the texture at the draw */
    desc->bcolor_formatless =
