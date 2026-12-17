@@ -724,8 +724,19 @@ ir3_nir_lower_ubo_loads(nir_shader *nir, struct ir3_shader_variant *v)
          nir_builder builder = nir_builder_create(function->impl);
          nir_foreach_block (block, function->impl) {
             nir_foreach_instr_safe (instr, block) {
-               if (!instr_is_load_ubo(instr))
+               if (!instr_is_load_ubo(instr)) {
+                  /* The loads that stay where they are need the address of
+                   * their buffer as well, where it is in the constants.
+                   */
+                  if (!compiler->has_ldc_ubos &&
+                      instr->type == nir_instr_type_intrinsic &&
+                      nir_instr_as_intrinsic(instr)->intrinsic ==
+                         nir_intrinsic_load_ubo) {
+                     track_ubo_use(nir_instr_as_intrinsic(instr), &builder,
+                                   &num_ubos);
+                  }
                   continue;
+               }
                progress |= lower_ubo_load_to_uniform(
                   nir_instr_as_intrinsic(instr), &builder, state, &num_ubos,
                   align_vec4, compiler->gen == 5);
