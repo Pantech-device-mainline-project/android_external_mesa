@@ -639,6 +639,7 @@ dr_a3xx_emit_vertex_input(struct dr_cmd_buffer *cmd, const struct dr_shader *sha
 
    cmd->state.max_vertex = ~0u;
    cmd->state.instanced = 0;
+   cmd->state.fetch_count = 0;
    cmd->state.fetch_instance = 0;
 
    for (uint32_t i = 0; i < vs->inputs_count; i++) {
@@ -674,6 +675,8 @@ dr_a3xx_emit_vertex_input(struct dr_cmd_buffer *cmd, const struct dr_shader *sha
                  (vb->size - attr->offset - size) / stride);
       }
 
+      /* the others are the same for all the instances */
+      const bool moves = instanced && !none && stride;
       const struct dr_a3xx_fetch fetch = {
          .instr_0 = A3XX_VFD_FETCH_INSTR_0_FETCHSIZE(size - 1) |
                     A3XX_VFD_FETCH_INSTR_0_BUFSTRIDE(none ? 0 : stride) |
@@ -684,14 +687,11 @@ dr_a3xx_emit_vertex_input(struct dr_cmd_buffer *cmd, const struct dr_shader *sha
                        MAX2(1, binding->divisor)),
          .iova = none ? dr_global_iova(cs->dev, zero)
                       : vb->iova + attr->offset,
-         .stride = stride,
-         .last = none || !stride ? 0
-                                 : (vb->size - attr->offset - size) / stride,
+         .stride = moves ? stride : 0,
+         .last = moves ? (vb->size - attr->offset - size) / stride : ~0u,
       };
-      if (instanced && !none && stride) {
-         cmd->state.instanced |= BITFIELD_BIT(j);
-         cmd->state.fetch[j] = fetch;
-      }
+      cmd->state.fetch[j] = fetch;
+      cmd->state.instanced += moves;
 
       dr_cs_pkt0(cs, REG_A3XX_VFD_FETCH(j), 2);
       dr_cs_emit(cs, fetch.instr_0);
@@ -709,6 +709,8 @@ dr_a3xx_emit_vertex_input(struct dr_cmd_buffer *cmd, const struct dr_shader *sha
                  COND(next, A3XX_VFD_DECODE_INSTR_SWITCHNEXT));
       total_in += util_bitcount(vs->inputs[i].compmask);
    }
+
+   cmd->state.fetch_count = count;
 
    /* the hardware takes no draw without a vertex buffer: a byte of the
     * shader
@@ -1179,7 +1181,8 @@ dr_a3xx_emit_vs_params(struct dr_cs *cs, const struct ir3_shader_variant *vs,
 }
 
 /* The instanced attributes from an instance on: those that have none of them in
- * the buffer are zero.  Returns how many instances that is right for.
+ * the buffer are zero.  Returns how many instances that is right for.  The GPU
+ * hangs in the next draw unless all of the VFD_FETCH are written again.
  */
 static uint32_t
 dr_a3xx_emit_instanced(struct dr_cmd_buffer *cmd, uint32_t instance)
@@ -1188,11 +1191,14 @@ dr_a3xx_emit_instanced(struct dr_cmd_buffer *cmd, uint32_t instance)
    const bool same = cmd->state.fetch_instance == instance;
    uint32_t left = ~0u;
 
-   u_foreach_bit(j, cmd->state.instanced) {
+   if (!cmd->state.instanced)
+      return left;
+
+   for (uint32_t j = 0; j < cmd->state.fetch_count; j++) {
       const struct dr_a3xx_fetch *fetch = &cmd->state.fetch[j];
       const bool none = fetch->last < instance;
 
-      if (!none)
+      if (!none && fetch->stride)
          left = MIN2(left, fetch->last - instance + 1);
       if (same)
          continue;
@@ -1313,7 +1319,8 @@ dr_a3xx_init_draw_ibs(struct dr_cmd_buffer *cmd, bool indexed,
                       const struct ir3_shader_variant *vs, char *ibs,
                       uint32_t ib_stride, uint32_t count)
 {
-   const uint32_t instanced = cmd->state.instanced;
+   const uint32_t fetch_count =
+      cmd->state.instanced ? cmd->state.fetch_count : 0;
    const struct ir3_const_allocation *alloc =
       &ir3_const_state(vs)->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS];
    const uint32_t params_vec4 =
@@ -1323,7 +1330,7 @@ dr_a3xx_init_draw_ibs(struct dr_cmd_buffer *cmd, bool indexed,
    for (uint32_t i = 0; i < count; i++) {
       uint32_t *fetch = (uint32_t *)(ibs + i * ib_stride);
 
-      u_foreach_bit(j, instanced) {
+      for (uint32_t j = 0; j < fetch_count; j++) {
          fetch[0] = pm4_pkt0_hdr(REG_A3XX_VFD_FETCH(j), 2);
          fetch += 3;
       }
@@ -1433,12 +1440,12 @@ dr_a3xx_draw_indirect_view(struct dr_cmd_buffer *cmd, bool indexed,
    /* what the vertex input is, before the dispatches */
    dr_a3xx_draw_state(cmd, indexed);
    const uint32_t instanced = cmd->state.instanced;
-   const uint32_t fetch_count = util_bitcount(instanced);
+   const uint32_t fetch_count = instanced ? cmd->state.fetch_count : 0;
    const uint32_t ib_stride =
       fetch_count * 3 * sizeof(uint32_t) + sizeof(struct dr_a3xx_draw_ib);
-   const uint32_t parts = dr_a3xx_draw_parts(chunks, fetch_count);
+   const uint32_t parts = dr_a3xx_draw_parts(chunks, instanced);
    const uint32_t more_parts =
-      dr_a3xx_draw_parts(DR_A3XX_DRAW_MORE_CHUNKS, fetch_count);
+      dr_a3xx_draw_parts(DR_A3XX_DRAW_MORE_CHUNKS, instanced);
    uint64_t fetch_iova = 0;
 
    if (fetch_count) {
@@ -1446,8 +1453,7 @@ dr_a3xx_draw_indirect_view(struct dr_cmd_buffer *cmd, bool indexed,
          dr_cmd_alloc(cmd, fetch_count * sizeof(*fetch), 16, &fetch_iova);
       if (!fetch)
          return;
-      u_foreach_bit(j, instanced)
-         *fetch++ = cmd->state.fetch[j];
+      memcpy(fetch, cmd->state.fetch, fetch_count * sizeof(*fetch));
    }
 
    char *ibs = dr_cmd_alloc(cmd, draw_count * parts * ib_stride, 32, &iova);

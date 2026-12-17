@@ -140,9 +140,9 @@ struct dr_a3xx_draw_ib {
  * at a time as a chunk of the first pass has.
  */
 static inline uint32_t
-dr_a3xx_draw_parts(uint32_t chunks, uint32_t fetch_count)
+dr_a3xx_draw_parts(uint32_t chunks, uint32_t instanced)
 {
-   return align(chunks + fetch_count, DR_A3XX_DRAW_IB_CHUNKS);
+   return align(chunks + instanced, DR_A3XX_DRAW_IB_CHUNKS);
 }
 
 /* which draw they are of, in memory for the CP to write */
@@ -154,7 +154,7 @@ struct dr_a3xx_draw_info {
 };
 
 /* what the shader that writes them is given: before each is a CP_TYPE0 of
- * three dwords for each VFD_FETCH of an instanced attribute
+ * three dwords for each VFD_FETCH, if some are of instanced attributes
  */
 struct dr_a3xx_patch_draw {
    uint32_t info; /* struct dr_a3xx_draw_info */
