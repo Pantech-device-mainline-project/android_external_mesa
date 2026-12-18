@@ -64,6 +64,16 @@ struct vk_texcompress_etc2_state {
 
 void vk_texcompress_etc2_init(struct vk_device *device, struct vk_texcompress_etc2_state *etc2);
 
+struct nir_builder;
+struct nir_def;
+
+/* The texel at coord (x and y, of which the 2 low bits are within the block)
+ * of the block in payload (its dwords, as an R32G32B32A32 view of it has
+ * them), as floats; format is a VkFormat
+ */
+struct nir_def *vk_texcompress_etc2_decode(struct nir_builder *b, struct nir_def *payload, struct nir_def *coord,
+                                           struct nir_def *format);
+
 VkResult vk_texcompress_etc2_late_init(struct vk_device *device, bool indirect, struct vk_texcompress_etc2_state *etc2);
 
 void vk_texcompress_etc2_finish(struct vk_device *device, struct vk_texcompress_etc2_state *etc2);

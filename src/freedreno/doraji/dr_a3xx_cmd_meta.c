@@ -17,6 +17,7 @@
 #include "util/u_pack_color.h"
 #include "vk_format.h"
 #include "vk_meta.h"
+#include "vk_texcompress_etc2.h"
 
 #include "dr_buffer.h"
 #include "dr_device.h"
@@ -37,6 +38,7 @@ enum dr_a3xx_meta_key {
    DR_A3XX_META_PATCH_DRAW_INDEXED,
    DR_A3XX_META_COPY_QUERIES,
    DR_A3XX_META_COUNT_SKIPPED,
+   DR_A3XX_META_DECODE_ETC2,
 };
 
 /* Units of memory, stride bytes from one to the next, in rows and slices:
@@ -70,6 +72,18 @@ struct dr_a3xx_fill {
 #define DR_A3XX_RECT_WG_WIDTH  16
 #define DR_A3XX_RECT_WG_HEIGHT 4
 #define DR_A3XX_COPY_QUERIES_WG 16
+
+/* ETC2 RGB8A1 to RGBA8, in bytes: the blocks of src, the texels of dst */
+struct dr_a3xx_decode {
+   uint32_t dst;
+   uint32_t dst_pitch;
+   uint32_t dst_slice;
+   uint32_t src;
+   uint32_t src_pitch;
+   uint32_t src_slice;
+   uint32_t width;
+   uint32_t height;
+};
 
 struct dr_a3xx_patch_dispatch {
    uint32_t src;
@@ -628,9 +642,78 @@ build_rect(const char *name, bool copy, uint32_t key)
    return b->shader;
 }
 
+/* The hardware has no bfe: the extracts the compiler lowers, the same where
+ * the bits are not 0
+ */
+static bool
+lower_bfe(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   if (alu->op == nir_op_ubfe)
+      alu->op = nir_op_ubitfield_extract;
+   else if (alu->op == nir_op_ibfe)
+      alu->op = nir_op_ibitfield_extract;
+   else
+      return false;
+   return true;
+}
+
+static nir_shader *
+build_decode_etc2(void)
+{
+   nir_builder builder = nir_builder_init_simple_shader(
+      MESA_SHADER_COMPUTE, NULL, "dr-a3xx-decode-etc2");
+   nir_builder *b = &builder;
+
+   b->shader->info.workgroup_size[0] = DR_A3XX_RECT_WG_WIDTH;
+   b->shader->info.workgroup_size[1] = DR_A3XX_RECT_WG_HEIGHT;
+   b->shader->info.workgroup_size[2] = 1;
+
+#define ARG(field) load_push(b, offsetof(struct dr_a3xx_decode, field), 1)
+   nir_def *id = nir_load_global_invocation_id(b, 32);
+   nir_def *x = nir_channel(b, id, 0), *y = nir_channel(b, id, 1);
+   nir_def *z = nir_channel(b, id, 2);
+
+   nir_push_if(b, nir_iand(b, nir_ult(b, x, ARG(width)),
+                           nir_ult(b, y, ARG(height))));
+   {
+      nir_def *src = nir_iadd(b, ARG(src), nir_imul(b, z, ARG(src_slice)));
+      src = nir_iadd(b, src, nir_imul(b, nir_ushr_imm(b, y, 2), ARG(src_pitch)));
+      src = nir_iadd(b, src, nir_ishl_imm(b, nir_ushr_imm(b, x, 2), 3));
+      nir_def *block = nir_load_global(b, 2, 32, src, .align_mul = 8);
+      nir_def *payload =
+         nir_vec4(b, nir_channel(b, block, 0), nir_channel(b, block, 1),
+                  nir_imm_int(b, 0), nir_imm_int(b, 0));
+
+      nir_def *color = vk_texcompress_etc2_decode(
+         b, payload, nir_vec2(b, x, y),
+         nir_imm_int(b, VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK));
+
+      /* of n / 255 */
+      nir_def *texel = nir_imm_int(b, 0);
+      for (uint32_t c = 0; c < 4; c++) {
+         nir_def *v = nir_f2u32(
+            b, nir_fround_even(b, nir_fmul_imm(b, nir_fsat(b, nir_channel(b, color, c)),
+                                               255.0f)));
+         texel = nir_ior(b, texel, nir_ishl_imm(b, v, 8 * c));
+      }
+
+      nir_def *dst = nir_iadd(b, ARG(dst), nir_imul(b, z, ARG(dst_slice)));
+      dst = nir_iadd(b, dst, nir_imul(b, y, ARG(dst_pitch)));
+      dst = nir_iadd(b, dst, nir_ishl_imm(b, x, 2));
+      nir_store_global(b, texel, dst, .align_mul = 4);
+   }
+   nir_pop_if(b, NULL);
+#undef ARG
+
+   nir_shader_alu_pass(b->shader, lower_bfe, nir_metadata_all, NULL);
+   return b->shader;
+}
+
 static nir_shader *
 build_meta(uint32_t key)
 {
+   if (key == DR_A3XX_META_DECODE_ETC2)
+      return build_decode_etc2();
    if (key == DR_A3XX_META_PATCH_DISPATCH)
       return build_patch_dispatch();
    if (key == DR_A3XX_META_COPY_QUERIES)
@@ -845,6 +928,47 @@ dr_a3xx_meta_copy_array(struct dr_cmd_buffer *cmd,
       dr_a3xx_copy(cmd, &dst, false, &src, false, 1, pitch,
                    MIN2(dst.slice, layout->slices[level].size0) / pitch,
                    view->vk.layer_count);
+   }
+   dr_a3xx_meta_end(cmd, &save);
+   dr_a3xx_emit_flush_all(&cmd->cs);
+}
+
+/* The texels of an ETC2 RGB8A1 view to its RGBA8 copy, see
+ * struct dr_a3xx_decoded
+ */
+void
+dr_a3xx_meta_decode_etc2(struct dr_cmd_buffer *cmd,
+                         const struct dr_image_view *view)
+{
+   const struct dr_image *image =
+      container_of(view->vk.image, struct dr_image, vk);
+   const struct fdl_layout *src = &image->layout[0];
+   const struct fdl_layout *dst = &view->decoded->layout;
+   const bool is_3d = view->vk.view_type == VK_IMAGE_VIEW_TYPE_3D;
+   const uint32_t layer = is_3d ? 0 : view->vk.base_array_layer;
+   struct dr_a3xx_meta_save save;
+
+   dr_a3xx_emit_flush_all(&cmd->cs);
+   dr_a3xx_meta_begin(cmd, &save);
+   for (uint32_t i = 0; i < view->vk.level_count; i++) {
+      const uint32_t level = view->vk.base_mip_level + i;
+      const struct dr_a3xx_decode args = {
+         .dst = view->decoded->iova + fdl_surface_offset(dst, level, layer),
+         .dst_pitch = fdl_pitch(dst, level),
+         .dst_slice = fdl_layer_stride(dst, level),
+         .src = dr_image_iova(image, level, layer),
+         .src_pitch = fdl_pitch(src, level),
+         .src_slice = fdl_layer_stride(src, level),
+         .width = u_minify(src->width0, level),
+         .height = u_minify(src->height0, level),
+      };
+      const uint32_t slices =
+         is_3d ? u_minify(src->depth0, level) : view->vk.layer_count;
+
+      dr_a3xx_meta_dispatch(cmd, DR_A3XX_META_DECODE_ETC2, &args, sizeof(args),
+                            DIV_ROUND_UP(args.width, DR_A3XX_RECT_WG_WIDTH),
+                            DIV_ROUND_UP(args.height, DR_A3XX_RECT_WG_HEIGHT),
+                            slices);
    }
    dr_a3xx_meta_end(cmd, &save);
    dr_a3xx_emit_flush_all(&cmd->cs);

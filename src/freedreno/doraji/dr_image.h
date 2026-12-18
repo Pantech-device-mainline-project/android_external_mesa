@@ -71,6 +71,20 @@ struct dr_image_view {
       struct dr_bo *bo;
       uint64_t iova;
    } array;
+
+   /* a3xx: the RGBA8 copy of an ETC2 view with alpha of 1 bit, which the
+    * samplers with a border of another alpha read, see
+    * dr_a3xx_update_arrays(); NULL for the other views
+    */
+   struct dr_a3xx_decoded *decoded;
+};
+
+struct dr_a3xx_decoded {
+   struct fdl_layout layout;
+   /* of the copy at 0 */
+   uint32_t descriptor[DR_VIEW_DESC_DWORDS];
+   struct dr_bo *bo;
+   uint64_t iova;
 };
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(dr_image_view, vk.base, VkImageView,

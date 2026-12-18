@@ -340,10 +340,67 @@ dr_a3xx_array_iova(struct dr_cmd_buffer *cmd, struct dr_image_view *view)
    return view->array.iova;
 }
 
+/* The view of a descriptor that has a copy */
 static struct dr_image_view *
 dr_a3xx_array_view(const struct dr_image_desc *desc)
 {
    return desc ? (struct dr_image_view *)(uintptr_t)desc->base : NULL;
+}
+
+/* The RGBA8 copy of an ETC2 view, see struct dr_a3xx_decoded: 0 after a
+ * failure
+ */
+static uint64_t
+dr_a3xx_decoded_iova(struct dr_cmd_buffer *cmd, struct dr_image_view *view)
+{
+   struct dr_device *dev = cmd->cs.dev;
+   struct dr_a3xx_decoded *decoded = view->decoded;
+
+   simple_mtx_lock(&dev->array_mutex);
+   if (!decoded->bo) {
+      VkResult result = dr_bo_create(dev, decoded->layout.size,
+                                     "decoded ETC2", &decoded->bo);
+      if (result == VK_SUCCESS)
+         decoded->iova = decoded->bo->iova;
+      else
+         vk_command_buffer_set_error(&cmd->vk, result);
+   }
+   simple_mtx_unlock(&dev->array_mutex);
+
+   return decoded->iova;
+}
+
+/* The textures of the samplers with a border the alpha of which is not 1, of
+ * views that have a copy for it, see struct dr_a3xx_decoded.  None when it is
+ * not known which sampler is for which texture.
+ */
+static uint32_t
+dr_a3xx_decoded_textures(const struct dr_slot_map *map,
+                         const struct dr_descriptor_state *ds,
+                         uint32_t num_tex, uint32_t num_samp)
+{
+   uint32_t mask = 0;
+
+   if (map->query_levels)
+      return 0;
+
+   for (uint32_t i = 0; i < num_samp; i++) {
+      if (map->samp_tex[i] >= num_tex)
+         return 0;
+
+      const struct dr_sampler_desc *samp = dr_slot_desc(ds, &map->samp[i]);
+      if (!samp || !samp->bcolor_formatless ||
+          (samp->bcolor_int ? samp->bcolor_value.uint32[3] == 1
+                            : samp->bcolor_value.float32[3] == 1.0f))
+         continue;
+
+      const struct dr_image_view *view = dr_a3xx_array_view(
+         dr_slot_desc(ds, &map->tex[map->samp_tex[i]]));
+      if (view && view->decoded)
+         mask |= BITFIELD_BIT(map->samp_tex[i]);
+   }
+
+   return mask;
 }
 
 /* A cube has its layers where a cube is read from, which is not where an array
@@ -361,20 +418,30 @@ dr_a3xx_update_arrays(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
       return false;
 
    const struct dr_slot_map *map = &shader->slots;
-   for (uint32_t i = 0; i < MIN2(map->count[DR_SLOT_TEX], DR_A3XX_TEX_TABLE);
-        i++) {
-      struct dr_image_view *view = dr_a3xx_array_view(
-         dr_slot_desc(dr_cmd_descriptors(cmd, shader->vk.stage),
-                      &map->tex[i]));
+   const struct dr_descriptor_state *ds =
+      dr_cmd_descriptors(cmd, shader->vk.stage);
+   const uint32_t num_tex = MIN2(map->count[DR_SLOT_TEX], DR_A3XX_TEX_TABLE);
+   const uint32_t decoded = dr_a3xx_decoded_textures(
+      map, ds, num_tex, MIN2(map->count[DR_SLOT_SAMP], DR_A3XX_MAX_TEX));
+   for (uint32_t i = 0; i < num_tex; i++) {
+      struct dr_image_view *view =
+         dr_a3xx_array_view(dr_slot_desc(ds, &map->tex[i]));
+      const bool decode = decoded & BITFIELD_BIT(i);
       bool done = false;
 
+      if (!view || (!view->array.needed && !decode))
+         continue;
       for (uint32_t j = 0; j < cmd->state.array_count; j++)
          done |= cmd->state.arrays[j] == view;
-      if (!view || done || !dr_a3xx_array_iova(cmd, view))
+      if (done || !(decode ? dr_a3xx_decoded_iova(cmd, view)
+                           : dr_a3xx_array_iova(cmd, view)))
          continue;
 
       dr_a3xx_render_sysmem(cmd);
-      dr_a3xx_meta_copy_array(cmd, view);
+      if (decode)
+         dr_a3xx_meta_decode_etc2(cmd, view);
+      else
+         dr_a3xx_meta_copy_array(cmd, view);
       copied = true;
       if (cmd->state.array_count < ARRAY_SIZE(cmd->state.arrays))
          cmd->state.arrays[cmd->state.array_count++] = view;
@@ -425,7 +492,7 @@ static void
 dr_a3xx_emit_tex_consts(struct dr_cs *cs,
                         const struct dr_image_desc *const *descs,
                         uint32_t first, uint32_t count, uint32_t off,
-                        uint32_t minified)
+                        uint32_t minified, uint32_t decoded)
 {
    const bool vs = off < DR_A3XX_FS_TEX_OFF;
 
@@ -436,13 +503,15 @@ dr_a3xx_emit_tex_consts(struct dr_cs *cs,
                   CP_LOAD_STATE_0_NUM_UNIT(count));
    dr_cs_emit(cs, CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS));
    for (uint32_t i = first; i < first + count; i++) {
-      dr_cs_emit(cs, descs[i]->view[0] |
-                     COND(minified & BITFIELD_BIT(i),
-                          A3XX_TEX_CONST_0_MIPLVLS(1)));
-      dr_cs_emit(cs, descs[i]->view[1]);
-      dr_cs_emit(cs, descs[i]->view[2] |
-                     A3XX_TEX_CONST_2_INDX(DR_A3XX_BASETABLE_SZ * i));
-      dr_cs_emit(cs, descs[i]->view[3]);
+      const uint32_t *d = descs[i]->view;
+      if (decoded & BITFIELD_BIT(i))
+         d = dr_a3xx_array_view(descs[i])->decoded->descriptor;
+
+      dr_cs_emit(cs, d[0] | COND(minified & BITFIELD_BIT(i),
+                                 A3XX_TEX_CONST_0_MIPLVLS(1)));
+      dr_cs_emit(cs, d[1]);
+      dr_cs_emit(cs, d[2] | A3XX_TEX_CONST_2_INDX(DR_A3XX_BASETABLE_SZ * i));
+      dr_cs_emit(cs, d[3]);
    }
 
    dr_cs_pkt3(cs, CP_LOAD_STATE, 2 + count * DR_A3XX_BASETABLE_SZ);
@@ -459,7 +528,11 @@ dr_a3xx_emit_tex_consts(struct dr_cs *cs,
          /* the second level is not read, but let it be somewhere */
          const uint32_t l = (minified & BITFIELD_BIT(i)) ? 0 : n;
 
-         if (view && l < view->vk.level_count)
+         if (decoded & BITFIELD_BIT(i))
+            dr_cs_emit(cs, view->decoded->iova +
+                              view->decoded->descriptor[DR_A3XX_TEX_CONST_DWORDS +
+                                                        MIN2(l, view->vk.level_count - 1)]);
+         else if (view && view->array.needed && l < view->vk.level_count)
             dr_cs_emit(cs, view->array.iova + dr_a3xx_array_offset(view, l));
          else
             dr_cs_emit(cs, descs[i]->view[DR_A3XX_TEX_CONST_DWORDS + l]);
@@ -487,6 +560,8 @@ dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
    static const struct dr_sampler_desc no_sampler;
    const uint32_t minified =
       dr_a3xx_minified_textures(map, ds, num_tex, num_samp);
+   const uint32_t decoded =
+      dr_a3xx_decoded_textures(map, ds, num_tex, num_samp);
    struct dr_cs *cs = &cmd->cs;
    bool border = false;
 
@@ -546,9 +621,10 @@ dr_a3xx_emit_textures(struct dr_cmd_buffer *cmd, const struct dr_shader *shader)
       /* each half of the table takes only the block of its stage */
       const uint32_t first = tex_off < off ? off - tex_off : 0;
       if (first)
-         dr_a3xx_emit_tex_consts(cs, descs, 0, first, tex_off, minified);
+         dr_a3xx_emit_tex_consts(cs, descs, 0, first, tex_off, minified,
+                                 decoded);
       dr_a3xx_emit_tex_consts(cs, descs, first, num_tex - first,
-                              tex_off + first, minified);
+                              tex_off + first, minified, decoded);
    }
 
    if (border) {

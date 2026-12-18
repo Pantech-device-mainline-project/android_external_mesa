@@ -263,6 +263,8 @@ void dr_a3xx_resume_query(struct dr_cmd_buffer *cmd);
 
 void dr_a3xx_meta_copy_array(struct dr_cmd_buffer *cmd,
                              const struct dr_image_view *view);
+void dr_a3xx_meta_decode_etc2(struct dr_cmd_buffer *cmd,
+                              const struct dr_image_view *view);
 
 /* dr_a3xx_image.c */
 uint32_t dr_a3xx_array_offset(const struct dr_image_view *view, uint32_t level);

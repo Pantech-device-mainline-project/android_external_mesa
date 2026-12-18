@@ -402,6 +402,36 @@ dr_a3xx_CreateImageView(VkDevice _device,
                               view->format, view->descriptor[0]);
    }
 
+   /* The hardware has an alpha of 1 for the border of these. A copy as RGBA8,
+    * of all the image, the layout of which is that of an image of it.
+    */
+   if ((view->format == PIPE_FORMAT_ETC2_RGB8A1 ||
+        view->format == PIPE_FORMAT_ETC2_SRGB8A1) &&
+       view->vk.view_type != VK_IMAGE_VIEW_TYPE_CUBE &&
+       view->vk.view_type != VK_IMAGE_VIEW_TYPE_CUBE_ARRAY &&
+       !view->array.needed) {
+      view->decoded = vk_zalloc2(&dev->vk.alloc, pAllocator,
+                                 sizeof(*view->decoded), 8,
+                                 VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+      if (!view->decoded) {
+         vk_image_view_destroy(&dev->vk, pAllocator, &view->vk);
+         return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+      }
+
+      const enum pipe_format format =
+         view->format == PIPE_FORMAT_ETC2_SRGB8A1 ? PIPE_FORMAT_R8G8B8A8_SRGB
+                                                  : PIPE_FORMAT_R8G8B8A8_UNORM;
+      struct dr_image copy = *image;
+      copy.vk.usage |= VK_IMAGE_USAGE_STORAGE_BIT; /* linear */
+      copy.row_pitch[0] = 0;
+      copy.iova = 0;
+      copy.plane_offset[0] = 0;
+      dr_a3xx_image_plane_layout(&copy, 0, format);
+      dr_a3xx_view_descriptor(view, &copy, 0, format,
+                              view->decoded->descriptor);
+      view->decoded->layout = copy.layout[0];
+   }
+
    *pView = dr_image_view_to_handle(view);
    return VK_SUCCESS;
 }

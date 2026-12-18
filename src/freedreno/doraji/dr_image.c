@@ -718,6 +718,11 @@ dr_DestroyImageView(VkDevice _device, VkImageView _view,
 
    if (view->array.bo)
       dr_bo_destroy(dev, view->array.bo);
+   if (view->decoded) {
+      if (view->decoded->bo)
+         dr_bo_destroy(dev, view->decoded->bo);
+      vk_free2(&dev->vk.alloc, pAllocator, view->decoded);
+   }
    vk_image_view_destroy(&dev->vk, pAllocator, &view->vk);
 }
 

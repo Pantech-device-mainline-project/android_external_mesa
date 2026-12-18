@@ -143,57 +143,14 @@ get_global_ids(nir_builder *b, unsigned num_components)
    return nir_iadd(b, nir_imul(b, block_ids, block_size), local_ids);
 }
 
-static nir_shader *
-etc2_build_shader_core(nir_builder *b, nir_def *offset, nir_def *format, nir_def *image_type)
+/* The texel at coord of the block of payload, as floats */
+nir_def *
+vk_texcompress_etc2_decode(nir_builder *b, nir_def *payload, nir_def *coord, nir_def *format)
 {
-   const struct glsl_type *sampler_type_2d = glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, true, GLSL_TYPE_UINT);
-   const struct glsl_type *sampler_type_3d = glsl_sampler_type(GLSL_SAMPLER_DIM_3D, false, false, GLSL_TYPE_UINT);
-   const struct glsl_type *img_type_2d = glsl_image_type(GLSL_SAMPLER_DIM_2D, true, GLSL_TYPE_FLOAT);
-   const struct glsl_type *img_type_3d = glsl_image_type(GLSL_SAMPLER_DIM_3D, false, GLSL_TYPE_FLOAT);
-   b->shader->info.workgroup_size[0] = 8;
-   b->shader->info.workgroup_size[1] = 8;
-
-   nir_variable *input_img_2d = nir_variable_create(b->shader, nir_var_uniform, sampler_type_2d, "s_tex_2d");
-   input_img_2d->data.descriptor_set = 0;
-   input_img_2d->data.binding = 0;
-
-   nir_variable *input_img_3d = nir_variable_create(b->shader, nir_var_uniform, sampler_type_3d, "s_tex_3d");
-   input_img_3d->data.descriptor_set = 0;
-   input_img_3d->data.binding = 0;
-
-   nir_variable *output_img_2d = nir_variable_create(b->shader, nir_var_image, img_type_2d, "out_img_2d");
-   output_img_2d->data.descriptor_set = 0;
-   output_img_2d->data.binding = 1;
-
-   nir_variable *output_img_3d = nir_variable_create(b->shader, nir_var_image, img_type_3d, "out_img_3d");
-   output_img_3d->data.descriptor_set = 0;
-   output_img_3d->data.binding = 1;
-
-   nir_def *global_id = get_global_ids(b, 3);
-
-   nir_def *is_3d = nir_ieq_imm(b, image_type, VK_IMAGE_TYPE_3D);
-   nir_def *coord = nir_iadd(b, global_id, offset);
-   nir_def *src_coord = nir_vec3(b, nir_ushr_imm(b, nir_channel(b, coord, 0), 2),
-                                 nir_ushr_imm(b, nir_channel(b, coord, 1), 2), nir_channel(b, coord, 2));
-
-   nir_variable *payload_var = nir_variable_create(b->shader, nir_var_shader_temp, glsl_vec4_type(), "payload");
-   nir_push_if(b, is_3d);
-   {
-      nir_def *color = nir_txf(b, src_coord, .texture_deref = nir_build_deref_var(b, input_img_3d), .lod = nir_imm_int(b, 0));
-      nir_store_var(b, payload_var, color, 0xf);
-   }
-   nir_push_else(b, NULL);
-   {
-      nir_def *color = nir_txf(b, src_coord, .texture_deref = nir_build_deref_var(b, input_img_2d), .lod = nir_imm_int(b, 0));
-      nir_store_var(b, payload_var, color, 0xf);
-   }
-   nir_pop_if(b, NULL);
-
    nir_def *pixel_coord = nir_iand_imm(b, nir_channels(b, coord, 3), 3);
    nir_def *linear_pixel =
       nir_iadd(b, nir_imul_imm(b, nir_channel(b, pixel_coord, 0), 4), nir_channel(b, pixel_coord, 1));
 
-   nir_def *payload = nir_load_var(b, payload_var);
    nir_variable *color = nir_variable_create(b->shader, nir_var_shader_temp, glsl_vec4_type(), "color");
    nir_store_var(b, color, nir_imm_vec4(b, 1.0, 0.0, 0.0, 1.0), 0xf);
    nir_push_if(b, nir_ilt_imm(b, format, VK_FORMAT_EAC_R11_UNORM_BLOCK));
@@ -408,7 +365,57 @@ etc2_build_shader_core(nir_builder *b, nir_def *offset, nir_def *format, nir_def
    }
    nir_pop_if(b, NULL);
 
-   nir_def *outval = nir_load_var(b, color);
+   return nir_load_var(b, color);
+}
+
+static nir_shader *
+etc2_build_shader_core(nir_builder *b, nir_def *offset, nir_def *format, nir_def *image_type)
+{
+   const struct glsl_type *sampler_type_2d = glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, true, GLSL_TYPE_UINT);
+   const struct glsl_type *sampler_type_3d = glsl_sampler_type(GLSL_SAMPLER_DIM_3D, false, false, GLSL_TYPE_UINT);
+   const struct glsl_type *img_type_2d = glsl_image_type(GLSL_SAMPLER_DIM_2D, true, GLSL_TYPE_FLOAT);
+   const struct glsl_type *img_type_3d = glsl_image_type(GLSL_SAMPLER_DIM_3D, false, GLSL_TYPE_FLOAT);
+   b->shader->info.workgroup_size[0] = 8;
+   b->shader->info.workgroup_size[1] = 8;
+
+   nir_variable *input_img_2d = nir_variable_create(b->shader, nir_var_uniform, sampler_type_2d, "s_tex_2d");
+   input_img_2d->data.descriptor_set = 0;
+   input_img_2d->data.binding = 0;
+
+   nir_variable *input_img_3d = nir_variable_create(b->shader, nir_var_uniform, sampler_type_3d, "s_tex_3d");
+   input_img_3d->data.descriptor_set = 0;
+   input_img_3d->data.binding = 0;
+
+   nir_variable *output_img_2d = nir_variable_create(b->shader, nir_var_image, img_type_2d, "out_img_2d");
+   output_img_2d->data.descriptor_set = 0;
+   output_img_2d->data.binding = 1;
+
+   nir_variable *output_img_3d = nir_variable_create(b->shader, nir_var_image, img_type_3d, "out_img_3d");
+   output_img_3d->data.descriptor_set = 0;
+   output_img_3d->data.binding = 1;
+
+   nir_def *global_id = get_global_ids(b, 3);
+
+   nir_def *is_3d = nir_ieq_imm(b, image_type, VK_IMAGE_TYPE_3D);
+   nir_def *coord = nir_iadd(b, global_id, offset);
+   nir_def *src_coord = nir_vec3(b, nir_ushr_imm(b, nir_channel(b, coord, 0), 2),
+                                 nir_ushr_imm(b, nir_channel(b, coord, 1), 2), nir_channel(b, coord, 2));
+
+   nir_variable *payload_var = nir_variable_create(b->shader, nir_var_shader_temp, glsl_vec4_type(), "payload");
+   nir_push_if(b, is_3d);
+   {
+      nir_def *color = nir_txf(b, src_coord, .texture_deref = nir_build_deref_var(b, input_img_3d), .lod = nir_imm_int(b, 0));
+      nir_store_var(b, payload_var, color, 0xf);
+   }
+   nir_push_else(b, NULL);
+   {
+      nir_def *color = nir_txf(b, src_coord, .texture_deref = nir_build_deref_var(b, input_img_2d), .lod = nir_imm_int(b, 0));
+      nir_store_var(b, payload_var, color, 0xf);
+   }
+   nir_pop_if(b, NULL);
+
+   nir_def *payload = nir_load_var(b, payload_var);
+   nir_def *outval = vk_texcompress_etc2_decode(b, payload, coord, format);
    nir_def *img_coord = nir_vec4(b, nir_channel(b, coord, 0), nir_channel(b, coord, 1), nir_channel(b, coord, 2),
                                  nir_undef(b, 1, 32));
 
