@@ -315,6 +315,7 @@ bool dr_a3xx_nir_lower_samples(struct nir_shader *nir,
 bool dr_a3xx_nir_per_sample(struct nir_shader *nir);
 void dr_a3xx_nir_write_clip(struct nir_shader *nir, uint32_t clips,
                             uint32_t culls);
+void dr_a3xx_nir_snap_position(struct nir_shader *nir);
 void dr_a3xx_nir_clip(struct nir_shader *nir, uint32_t clips, uint32_t culls);
 
 /* What the depth is made of where it is clamped: that of the viewport, then of

@@ -537,6 +537,8 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
       dr_a3xx_nir_write_clip(nir, cstate->clip_count, cstate->cull_count);
    else if (clips && info->stage == MESA_SHADER_FRAGMENT)
       dr_a3xx_nir_clip(nir, cstate->clip_count, cstate->cull_count);
+   if (a3xx && info->stage == MESA_SHADER_VERTEX)
+      dr_a3xx_nir_snap_position(nir);
    const bool clamp = a3xx && cstate->depth_clamp;
    if (clamp && info->stage == MESA_SHADER_VERTEX)
       dr_a3xx_nir_write_z(nir);

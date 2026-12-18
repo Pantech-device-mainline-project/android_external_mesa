@@ -1543,6 +1543,68 @@ dr_a3xx_nir_write_clip(nir_shader *nir, uint32_t clips, uint32_t culls)
    nir_progress(true, impl, nir_metadata_control_flow);
 }
 
+/* The hardware takes the window coordinates to 1/16 of a pixel by rounding the
+ * positive ones but cutting the fraction off the negative ones: those above or
+ * left of the centre of the first pixel with less than half of 1/16 over a
+ * whole one end up 1/16 further down or right.  Only those are moved back half
+ * of 1/16, which the cut then rounds: the varyings are interpolated from where
+ * the vertices are before they are rounded, so the others are left alone.
+ * The transform of the viewport is in user clip plane 1, half of 1/16 of a
+ * pixel in clip plane 2, see dr_a3xx_emit_snap(): plane 0 shares a vec4 with
+ * what is loaded for each draw.
+ */
+void
+dr_a3xx_nir_snap_position(nir_shader *nir)
+{
+   nir_variable *var =
+      nir_find_variable_with_location(nir, nir_var_shader_out,
+                                      VARYING_SLOT_POS);
+   if (!var)
+      return;
+
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_builder b = nir_builder_at(nir_after_impl(impl));
+   nir_def *pos = nir_load_var(&b, var);
+   nir_def *xform = nir_load_user_clip_plane(&b, .ucp_id = 1);
+   nir_def *step = nir_load_user_clip_plane(&b, .ucp_id = 2);
+   nir_def *w = nir_channel(&b, pos, 3);
+   /* those behind are clipped */
+   nir_def *front = nir_fgt_imm(&b, w, 0.0f);
+   nir_def *rcp_w = nir_frcp(&b, w);
+   nir_def *xy[2];
+
+   for (uint32_t i = 0; i < 2; i++) {
+      nir_def *c = nir_channel(&b, pos, i);
+      /* the window coordinate in 1/16 of a pixel, worked out in the order
+       * of the hardware: the cut is off for whole ones, and for those with
+       * half or more it is what rounding gives too
+       */
+      nir_def *window =
+         nir_fadd(&b, nir_fmul(&b, nir_fmul(&b, c, rcp_w),
+                               nir_channel(&b, xform, i * 2)),
+                  nir_channel(&b, xform, i * 2 + 1));
+      nir_def *q = nir_fmul_imm(&b, window, 16.0f);
+      nir_def *frac = nir_ffract(&b, q);
+      /* a whole one is left as it is, but for y one divided by w, which the
+       * hardware may get just short of the whole one
+       */
+      nir_def *whole = nir_feq_imm(&b, frac, 0.0f);
+      if (i == 1)
+         whole = nir_iand(&b, whole, nir_feq_imm(&b, w, 1.0f));
+      nir_def *near = nir_fgt_imm(&b, frac, 63.0f / 64.0f);
+      nir_def *cut = nir_iand(&b, nir_iand(&b, front, nir_flt_imm(&b, q, 0.0f)),
+                              nir_iand(&b, nir_ior(&b, nir_flt_imm(&b, frac, 0.5f), near),
+                                       nir_inot(&b, whole)));
+      xy[i] = nir_bcsel(&b, cut,
+                        nir_fsub(&b, c, nir_fmul(&b, w,
+                                                 nir_channel(&b, step, i))),
+                        c);
+   }
+   nir_store_var(&b, var, nir_vec4(&b, xy[0], xy[1], nir_imm_float(&b, 0.0f),
+                                   nir_imm_float(&b, 0.0f)), 0x3);
+   nir_progress(true, impl, nir_metadata_control_flow);
+}
+
 void
 dr_a3xx_nir_clip(nir_shader *nir, uint32_t clips, uint32_t culls)
 {

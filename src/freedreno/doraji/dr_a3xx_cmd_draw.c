@@ -956,6 +956,49 @@ dr_a3xx_emit_vertex_input(struct dr_cmd_buffer *cmd, const struct dr_shader *sha
               A3XX_VFD_VS_THREADING_THRESHOLD_REGID_VTXCNT(regid(63, 0)));
 }
 
+/* The scale and offset of x, then of y, to the window: the hardware has the
+ * centres of the pixels at whole coordinates
+ */
+static void
+dr_a3xx_viewport_xform(const struct dr_cmd_buffer *cmd, float xform[4])
+{
+   const VkViewport *vp = &cmd->vk.dynamic_graphics_state.vp.viewports[0];
+   const struct dr_render_state *r = &cmd->state.render;
+   const uint32_t scale = dr_a3xx_raster_scale(r);
+
+   xform[0] = vp->width / 2.0f * scale;
+   xform[1] = (vp->x - r->window[0] + vp->width / 2.0f) * scale - 0.5f;
+   xform[2] = vp->height / 2.0f * scale;
+   xform[3] = (vp->y - r->window[1] + vp->height / 2.0f) * scale - 0.5f;
+}
+
+/* What the vertex shader moves the position by, see
+ * dr_a3xx_nir_snap_position(): in user clip planes 1 and 2, in the vec4 after
+ * the two loaded for each draw on
+ */
+static void
+dr_a3xx_emit_snap(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *vs)
+{
+   const struct ir3_const_allocation *alloc =
+      &ir3_const_state(vs)->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS];
+   const uint32_t first = IR3_DP_VS(ucp[1].x), last = IR3_DP_VS(ucp[2].w);
+   const uint32_t vec4 = alloc->offset_vec4 + 2;
+
+   STATIC_ASSERT(IR3_DP_VS(ucp[1].x) >= 8);
+   if (alloc->size_vec4 * 4 <= last || vec4 >= vs->constlen)
+      return;
+
+   float xform[4];
+   dr_a3xx_viewport_xform(cmd, xform);
+   uint32_t values[12] = { 0 };
+   for (uint32_t i = 0; i < 4; i++)
+      values[first - 8 + i] = fui(xform[i]);
+   values[first - 8 + 4] = fui(xform[0] ? 0.03125f / xform[0] : 0.0f);
+   values[first - 8 + 5] = fui(xform[2] ? 0.03125f / xform[2] : 0.0f);
+   dr_a3xx_emit_consts(&cmd->cs, MESA_SHADER_VERTEX, vec4,
+                       MIN2(3, vs->constlen - vec4) * 4, values);
+}
+
 static void
 dr_a3xx_emit_viewport_scissor(struct dr_cmd_buffer *cmd)
 {
@@ -998,14 +1041,14 @@ dr_a3xx_emit_viewport_scissor(struct dr_cmd_buffer *cmd)
       zoffset = (vp->minDepth + vp->maxDepth) * 0.5f;
    }
 
+   float xform[4];
+   dr_a3xx_viewport_xform(cmd, xform);
    dr_a3xx_wfi(cs);
    dr_cs_pkt0(cs, REG_A3XX_GRAS_CL_VPORT_XOFFSET, 6);
-   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_XOFFSET(
-                     (vp->x - r->window[0] + vp->width / 2.0f) * scale - 0.5f));
-   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_XSCALE(vp->width / 2.0f * scale));
-   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_YOFFSET(
-                     (vp->y - r->window[1] + vp->height / 2.0f) * scale - 0.5f));
-   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_YSCALE(vp->height / 2.0f * scale));
+   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_XOFFSET(xform[1]));
+   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_XSCALE(xform[0]));
+   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_YOFFSET(xform[3]));
+   dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_YSCALE(xform[2]));
    dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_ZOFFSET(zoffset));
    dr_cs_emit(cs, A3XX_GRAS_CL_VPORT_ZSCALE(zscale));
 
@@ -1381,6 +1424,7 @@ dr_a3xx_draw_state(struct dr_cmd_buffer *cmd, bool indexed)
    dr_cs_emit(cs, HLSQ_FLUSH);
    dr_a3xx_emit_shader_consts(cmd, vs.shader);
    dr_a3xx_emit_shader_consts(cmd, fs.shader);
+   dr_a3xx_emit_snap(cmd, vs.v);
    dr_a3xx_emit_textures(cmd, vs.shader);
    dr_a3xx_emit_textures(cmd, fs.shader);
 
