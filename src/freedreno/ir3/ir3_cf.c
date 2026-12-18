@@ -156,8 +156,9 @@ rewrite_src_uses(struct ir3_instruction *src, type_t src_type)
 
 static bool
 try_conversion_folding(struct ir3_instruction *conv,
-                       struct ir3_compiler *compiler)
+                       struct ir3_shader_variant *so)
 {
+   struct ir3_compiler *compiler = so->compiler;
    struct ir3_instruction *src;
 
    if (conv->opc != OPC_MOV)
@@ -182,6 +183,21 @@ try_conversion_folding(struct ir3_instruction *conv,
 
    if (!is_alu(src))
       return false;
+
+   /* On a3xx, a flat input is not converted in a half destination: it is not
+    * interpolated.  The inlocs are not packed yet.
+    */
+   if (compiler->gen == 3 && src->opc == OPC_BARY_F) {
+      const struct ir3_register *inloc = src->srcs[0];
+
+      /* an immediate that cp has not folded yet */
+      if (!(inloc->flags & IR3_REG_IMMED) && ssa(src->srcs[0]) &&
+          ssa(src->srcs[0])->opc == OPC_MOV)
+         inloc = ssa(src->srcs[0])->srcs[0];
+      if (!(inloc->flags & IR3_REG_IMMED) ||
+          so->inputs[inloc->uim_val / 4].flat)
+         return false;
+   }
 
    bool can_fold;
    type_t base_type = ir3_output_conv_type(src, &can_fold);
@@ -244,7 +260,7 @@ ir3_cf(struct ir3 *ir, struct ir3_shader_variant *so)
 
    foreach_block (block, &ir->block_list) {
       foreach_instr (instr, &block->instr_list) {
-         progress |= try_conversion_folding(instr, so->compiler);
+         progress |= try_conversion_folding(instr, so);
       }
    }
 
