@@ -2725,6 +2725,25 @@ calc_min_limit_pressure(struct ir3_shader_variant *v,
    ralloc_free(ctx);
 }
 
+static bool
+has_shared_atomics(const nir_shader *nir)
+{
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            const nir_intrinsic_op op =
+               nir_instr_as_intrinsic(instr)->intrinsic;
+            if (op == nir_intrinsic_shared_atomic ||
+                op == nir_intrinsic_shared_atomic_swap)
+               return true;
+         }
+      }
+   }
+   return false;
+}
+
 /*
  * If barriers are used, it must be possible for all waves in the workgroup
  * to execute concurrently. Thus we may have to reduce the registers limit.
@@ -2773,6 +2792,13 @@ calc_cs_barrier_reg_budget(struct ir3_shader_variant *v,
       compiler->reg_size_vec4 /
       (wave_pairs_per_wg * (double_threadsize ? 2 : 1));
    assert(vec4_regs_per_thread > 0);
+
+   /* a330, measured: a workgroup of 256 invocations with barriers runs with 8
+    * vec4 each and hangs with 10, twice what the file gives.  Not the ones
+    * with atomics of the shared memory, which get wrong values with more.
+    */
+   if (compiler->gen == 3 && !has_shared_atomics(v->shader->nir))
+      vec4_regs_per_thread *= 2;
 
    return vec4_regs_per_thread * RA_FULL_VEC4_SIZE;
 }
