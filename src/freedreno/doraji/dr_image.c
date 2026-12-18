@@ -360,6 +360,8 @@ dr_DestroyImage(VkDevice _device, VkImage _image,
    if (!image)
       return;
 
+   if (image->halves.bo)
+      dr_bo_destroy(dev, image->halves.bo);
    vk_image_destroy(&dev->vk, pAllocator, &image->vk);
 }
 

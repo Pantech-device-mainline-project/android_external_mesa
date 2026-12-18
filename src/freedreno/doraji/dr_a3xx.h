@@ -15,6 +15,7 @@
 #include "dr_shader.h"
 
 #include "common/fd3_hw.h"
+#include "vk_format.h"
 
 /* The storage buffers of a shader, at IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET:
  * the address and the size of each
@@ -223,8 +224,6 @@ void dr_a3xx_get_format_features(enum pipe_format format,
 /* dr_a3xx_cmd_draw.c */
 #define DR_A3XX_MAX_RTS 4
 enum adreno_rb_depth_format dr_a3xx_depth_format(enum pipe_format format);
-bool dr_a3xx_image_msaa_supported(
-   const VkPhysicalDeviceImageFormatInfo2 *info);
 void dr_a3xx_emit_snorm(struct dr_cs *cs);
 void dr_a3xx_emit_draw_init(struct dr_cs *cs);
 void dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd);
@@ -263,6 +262,11 @@ void dr_a3xx_resume_query(struct dr_cmd_buffer *cmd);
 
 void dr_a3xx_meta_copy_array(struct dr_cmd_buffer *cmd,
                              const struct dr_image_view *view);
+void dr_a3xx_merge_halves(struct dr_cmd_buffer *cmd);
+uint64_t dr_a3xx_halves_iova(struct dr_cmd_buffer *cmd, struct dr_image *image);
+void dr_a3xx_meta_halves(struct dr_cmd_buffer *cmd,
+                         const struct dr_image_view *view, uint32_t layers,
+                         bool to_image);
 void dr_a3xx_meta_decode_etc2(struct dr_cmd_buffer *cmd,
                               const struct dr_image_view *view);
 
@@ -334,7 +338,45 @@ bool dr_a3xx_nir_drop_early_depth(struct nir_shader *nir);
 struct dr_a3xx_ms_targets {
    uint8_t split32; /* two channels of 16 bits for each of 32 */
    uint8_t unorm10;
+   /* of 128 bits: the target of the second half, see dr_a3xx_half_targets() */
+   uint8_t split128;
+   uint8_t half[DR_A3XX_MAX_RTS];
 };
+
+/* The targets of the second halves of the colour attachments of 128 bits with
+ * samples, see struct dr_image: those no attachment has, in their order.  Of
+ * those with no room DR_A3XX_MAX_RTS on: the shader writes them to outputs
+ * there, which the draws repeated for them have the targets of the attachments
+ * take, see dr_a3xx_next_half().  DR_A3XX_NO_HALF for the other attachments.
+ * Returns the attachments of 128 bits.
+ */
+#define DR_A3XX_NO_HALF 0xff
+
+static inline uint32_t
+dr_a3xx_half_targets(const VkFormat *formats, uint32_t count,
+                     uint8_t half[DR_A3XX_MAX_RTS])
+{
+   uint32_t split = 0, t = 0;
+
+   memset(half, DR_A3XX_NO_HALF, DR_A3XX_MAX_RTS);
+   for (uint32_t i = 0; i < MIN2(count, DR_A3XX_MAX_RTS); i++) {
+      if (formats[i] == VK_FORMAT_UNDEFINED ||
+          vk_format_get_blocksize(formats[i]) != 16)
+         continue;
+      split |= BITFIELD_BIT(i);
+      while (t < DR_A3XX_MAX_RTS &&
+             t < count && formats[t] != VK_FORMAT_UNDEFINED)
+         t++;
+      half[i] = t++;
+   }
+   /* after the targets */
+   uint32_t spill = DR_A3XX_MAX_RTS;
+   for (uint32_t i = 0; i < DR_A3XX_MAX_RTS; i++) {
+      if (half[i] != DR_A3XX_NO_HALF && half[i] >= DR_A3XX_MAX_RTS)
+         half[i] = spill++;
+   }
+   return split;
+}
 bool dr_a3xx_nir_ms_outputs(struct nir_shader *nir,
                             const struct dr_a3xx_ms_targets *targets);
 void dr_a3xx_nir_write_z(struct nir_shader *nir);

@@ -178,6 +178,9 @@ dr_compile_state(const struct vk_graphics_pipeline_state *state)
 
    if (state && state->ms && state->ms->rasterization_samples != 1 &&
        state->rp) {
+      ms_targets.split128 = dr_a3xx_half_targets(
+         state->rp->color_attachment_formats,
+         state->rp->color_attachment_count, ms_targets.half);
       for (uint32_t i = 0; i < MIN2(state->rp->color_attachment_count, 8);
            i++) {
          const enum pipe_format format =

@@ -355,11 +355,6 @@ dr_GetPhysicalDeviceImageFormatProperties2(
               (features & (VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT |
                            VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT))) {
       samples = limits->framebufferColorSampleCounts;
-
-      if (pdev->info->chip == 3 &&
-          (features & VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT) &&
-          !dr_a3xx_image_msaa_supported(info))
-         samples = VK_SAMPLE_COUNT_1_BIT;
    }
 
    const VkPhysicalDeviceExternalImageFormatInfo *external =

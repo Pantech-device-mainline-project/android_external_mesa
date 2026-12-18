@@ -1774,10 +1774,19 @@ dr_a3xx_nir_fold_workgroup(nir_shader *nir)
    return true;
 }
 
+struct ms_outputs {
+   const struct dr_a3xx_ms_targets *targets;
+   /* the bases of the outputs of the second halves, by location */
+   int base[2 * DR_A3XX_MAX_RTS];
+   unsigned num_outputs;
+   uint32_t holes;
+};
+
 static bool
 lower_ms_output(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
-   const struct dr_a3xx_ms_targets *targets = data;
+   struct ms_outputs *state = data;
+   const struct dr_a3xx_ms_targets *targets = state->targets;
 
    if (intr->intrinsic != nir_intrinsic_store_output)
       return false;
@@ -1786,7 +1795,14 @@ lower_ms_output(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    if (io.location < FRAG_RESULT_DATA0 || io.location > FRAG_RESULT_DATA7)
       return false;
 
-   const uint32_t target = BITFIELD_BIT(io.location - FRAG_RESULT_DATA0);
+   const uint32_t index = io.location - FRAG_RESULT_DATA0;
+   const uint32_t target = BITFIELD_BIT(index);
+
+   /* of no attachment, where a second half is */
+   if (state->holes & target) {
+      nir_instr_remove(&intr->instr);
+      return true;
+   }
    const bool split = targets->split32 & target;
    if (!split && !(targets->unorm10 & target))
       return false;
@@ -1798,6 +1814,14 @@ lower_ms_output(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    nir_def *value = intr->src[0].ssa;
    nir_def *comps[4];
    uint32_t count = 0, mask = 0;
+   /* z and w of 128 bits, as x and y */
+   const uint32_t half =
+      index < DR_A3XX_MAX_RTS && (targets->split128 & target)
+         ? targets->half[index] : DR_A3XX_NO_HALF;
+   nir_def *high[4];
+   uint32_t high_mask = 0;
+   for (uint32_t c = 0; half != DR_A3XX_NO_HALF && c < 4; c++)
+      high[c] = nir_undef(b, 1, 32);
 
    b->cursor = nir_before_instr(&intr->instr);
    if (value->bit_size != 32)
@@ -1814,7 +1838,24 @@ lower_ms_output(nir_builder *b, nir_intrinsic_instr *intr, void *data)
          comps[count++] = nir_iand_imm(b, chan, 0xffff);
          comps[count++] = nir_ushr_imm(b, chan, 16);
          mask |= write_mask & BITFIELD_BIT(c) ? 0x3 << c * 2 : 0;
+      } else if (half != DR_A3XX_NO_HALF && (write_mask & BITFIELD_BIT(c))) {
+         const uint32_t h = (component + c - 2) * 2;
+         high[h] = nir_iand_imm(b, chan, 0xffff);
+         high[h + 1] = nir_ushr_imm(b, chan, 16);
+         high_mask |= 0x3 << h;
       }
+   }
+
+   if (high_mask) {
+      nir_io_semantics hio = io;
+      hio.location = FRAG_RESULT_DATA0 + half;
+      hio.medium_precision = false;
+      if (state->base[half] < 0)
+         state->base[half] = state->num_outputs++;
+      nir_store_output(b, nir_vec(b, high, 4), intr->src[1].ssa,
+                       .base = state->base[half], .write_mask = high_mask,
+                       .component = 0, .src_type = nir_type_uint32,
+                       .io_semantics = hio);
    }
    if (!count) {
       nir_instr_remove(&intr->instr);
@@ -1837,12 +1878,23 @@ bool
 dr_a3xx_nir_ms_outputs(nir_shader *nir,
                        const struct dr_a3xx_ms_targets *targets)
 {
+   struct ms_outputs state = {
+      .targets = targets,
+      .base = { -1, -1, -1, -1, -1, -1, -1, -1 },
+      .num_outputs = nir->num_outputs,
+   };
+
+   u_foreach_bit(i, targets->split128) {
+      if (targets->half[i] < DR_A3XX_MAX_RTS)
+         state.holes |= BITFIELD_BIT(targets->half[i]);
+   }
    if (!targets->split32 && !targets->unorm10)
       return false;
 
-   return nir_shader_intrinsics_pass(nir, lower_ms_output,
-                                     nir_metadata_control_flow,
-                                     (void *)targets);
+   bool progress = nir_shader_intrinsics_pass(nir, lower_ms_output,
+                                              nir_metadata_control_flow, &state);
+   nir->num_outputs = state.num_outputs;
+   return progress;
 }
 
 /* The locations of the attributes of a vertex shader */

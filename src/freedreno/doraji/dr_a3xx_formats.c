@@ -489,7 +489,9 @@ dr_a3xx_get_format_features(enum pipe_format format,
  * floats of 32 bits.  It is the SP that converts what the shader writes, the
  * RB takes it as of the UNORM of the same size as well.  Not so with channels
  * of 32 bits, nor with the integers of 10: the shader writes the former as
- * two of 16 and the latter as UNORM, see dr_a3xx_nir_ms_outputs().
+ * two of 16 and the latter as UNORM, see dr_a3xx_nir_ms_outputs().  Those of
+ * 128 bits, which no format of the RB takes with samples, are drawn to as two
+ * halves, see struct dr_image.
  */
 enum pipe_format
 dr_a3xx_ms_output(enum pipe_format format)
@@ -502,6 +504,9 @@ dr_a3xx_ms_output(enum pipe_format format)
    case PIPE_FORMAT_R32G32_FLOAT:
    case PIPE_FORMAT_R32G32_UINT:
    case PIPE_FORMAT_R32G32_SINT:
+   case PIPE_FORMAT_R32G32B32A32_FLOAT:
+   case PIPE_FORMAT_R32G32B32A32_UINT:
+   case PIPE_FORMAT_R32G32B32A32_SINT:
       return PIPE_FORMAT_R16G16B16A16_UINT;
    case PIPE_FORMAT_R10G10B10A2_UINT:
       return PIPE_FORMAT_R10G10B10A2_UNORM;
@@ -544,15 +549,6 @@ dr_a3xx_ms_color(enum pipe_format format)
    }
 }
 
-/* Whether a color image may have 4 samples: there is nothing to take the place
- * of the formats of 128 bits.  The views of one are of formats of its size.
- */
-bool
-dr_a3xx_image_msaa_supported(const VkPhysicalDeviceImageFormatInfo2 *info)
-{
-   return util_format_get_blocksizebits(
-             vk_format_to_pipe_format(info->format)) <= 64;
-}
 
 /* What dr_a3xx_nir_pull_vertices() converts an attribute of the format with */
 uint32_t

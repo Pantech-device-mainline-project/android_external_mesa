@@ -122,6 +122,104 @@ dr_a3xx_window_height(const struct dr_render_state *r)
    return DR_A3XX_MS_WINDOW;
 }
 
+/* The layers of the attachments a rendering draws to */
+static uint32_t
+dr_a3xx_render_layers(const struct dr_render_state *r)
+{
+   return r->view_mask ? util_last_bit(r->view_mask) : MAX2(r->layer_count, 1);
+}
+
+/* The colour attachments of 128 bits with samples, see struct dr_image, and
+ * the targets of their second halves
+ */
+static uint32_t
+dr_a3xx_split128_targets(const struct dr_render_state *r,
+                         uint8_t half[DR_A3XX_MAX_RTS])
+{
+   if (r->samples == VK_SAMPLE_COUNT_1_BIT) {
+      memset(half, DR_A3XX_NO_HALF, DR_A3XX_MAX_RTS);
+      return 0;
+   }
+   return dr_a3xx_half_targets(r->color_format, r->color_count, half);
+}
+
+static uint32_t
+dr_a3xx_split128(const struct dr_render_state *r)
+{
+   uint8_t half[DR_A3XX_MAX_RTS];
+
+   return dr_a3xx_split128_targets(r, half);
+}
+
+/* The colour attachments with no target for their second halves */
+static uint32_t
+dr_a3xx_spilled(const struct dr_render_state *r)
+{
+   uint8_t half[DR_A3XX_MAX_RTS];
+   uint32_t mask = 0;
+
+   u_foreach_bit(i, dr_a3xx_split128_targets(r, half)) {
+      if (half[i] >= DR_A3XX_MAX_RTS)
+         mask |= BITFIELD_BIT(i);
+   }
+   return mask;
+}
+
+/* The colour attachment of a target, *second when it has its second half,
+ * *loc the output of the shader it takes; -1 for none
+ */
+static int
+dr_a3xx_target_output(const struct dr_render_state *r, uint32_t t,
+                      bool *second, uint32_t *loc)
+{
+   uint8_t half[DR_A3XX_MAX_RTS];
+   const uint32_t split = dr_a3xx_split128_targets(r, half);
+
+   *second = false;
+   *loc = t;
+   if (r->half_pass) {
+      /* those of the attachments with no room */
+      if (!(split & BITFIELD_BIT(t)) || half[t] < DR_A3XX_MAX_RTS)
+         return -1;
+      *second = true;
+      *loc = half[t];
+      return t;
+   }
+   u_foreach_bit(i, split) {
+      if (half[i] == t) {
+         *second = true;
+         return i;
+      }
+   }
+   if (t < r->color_count)
+      return t;
+   return -1;
+}
+
+static int
+dr_a3xx_target_attachment(const struct dr_render_state *r, uint32_t t,
+                          bool *second)
+{
+   uint32_t loc;
+
+   return dr_a3xx_target_output(r, t, second, &loc);
+}
+
+/* The targets the attachments take */
+static uint32_t
+dr_a3xx_target_count(const struct dr_render_state *r)
+{
+   uint8_t half[DR_A3XX_MAX_RTS];
+   const uint32_t split = dr_a3xx_split128_targets(r, half);
+   uint32_t count = r->color_count;
+
+   u_foreach_bit(i, split) {
+      if (half[i] < DR_A3XX_MAX_RTS)
+         count = MAX2(count, half[i] + 1);
+   }
+   return count;
+}
+
 void
 dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
 {
@@ -141,8 +239,9 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
               A3XX_RB_FRAME_BUFFER_DIMENSION_HEIGHT(height));
 
    for (uint32_t i = 0; i < DR_A3XX_MAX_RTS; i++) {
-      const struct dr_image_view *view =
-         i < r->color_count ? r->color[i] : NULL;
+      bool second;
+      const int a = dr_a3xx_target_attachment(r, i, &second);
+      const struct dr_image_view *view = a >= 0 ? r->color[a] : NULL;
       uint32_t buf_info = A3XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB_R5G6B5_UNORM);
       uint32_t base = 0, output = 0;
 
@@ -150,7 +249,10 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
          const struct dr_image *image =
             container_of(view->vk.image, struct dr_image, vk);
          const uint32_t plane = dr_image_view_plane(view);
-         const struct fdl_layout *layout = &image->layout[plane];
+         const bool halves = (dr_a3xx_split128(r) & BITFIELD_BIT(a)) &&
+                             image->halves.iova;
+         const struct fdl_layout *layout =
+            halves ? &image->halves.layout : &image->layout[plane];
          const uint32_t level = view->vk.base_mip_level;
          const bool msaa = r->samples > VK_SAMPLE_COUNT_1_BIT;
          const enum pipe_format format =
@@ -169,9 +271,11 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
             A3XX_RB_MRT_BUF_INFO_COLOR_SWAP(dr_a3xx_pipe2swap(format)) |
             COND(util_format_is_srgb(format), A3XX_RB_MRT_BUF_INFO_COLOR_SRGB);
          /* what has samples is in tiles */
-         base = dr_image_plane_iova(image, plane, level,
-                                    view->vk.base_array_layer + r->view) +
-                wy * fdl_pitch(layout, level) + wx * 4 * layout->cpp;
+         const uint32_t layer = view->vk.base_array_layer + r->view;
+         base = halves ? image->halves.iova + second * layout->size +
+                            fdl_surface_offset(layout, level, layer)
+                       : dr_image_plane_iova(image, plane, level, layer);
+         base += wy * fdl_pitch(layout, level) + wx * 4 * layout->cpp;
          output = A3XX_SP_FS_IMAGE_OUTPUT_REG_MRTFORMAT(
             dr_a3xx_fs_output_format(format));
       } else if (i == 1 && r->color_count == 1 && r->color[0]) {
@@ -204,7 +308,7 @@ dr_a3xx_emit_render_targets(struct dr_cmd_buffer *cmd)
               A3XX_RB_MODE_CONTROL_RENDER_MODE(RB_RENDERING_PASS) |
               A3XX_RB_MODE_CONTROL_GMEM_BYPASS |
               A3XX_RB_MODE_CONTROL_MARB_CACHE_SPLIT_MODE |
-              A3XX_RB_MODE_CONTROL_MRT(MAX2(1, r->color_count) - 1));
+              A3XX_RB_MODE_CONTROL_MRT(MAX2(1, dr_a3xx_target_count(r)) - 1));
 
    const struct dr_image_view *zs = r->depth ? r->depth : r->stencil;
    uint32_t info = 0, pitch = 0;
@@ -250,6 +354,32 @@ dr_a3xx_keep_attachment(struct dr_render_state *r,
    copy->pNext = NULL;
    if (att->resolveMode != VK_RESOLVE_MODE_NONE && att->resolveImageView)
       r->resolves = true;
+}
+
+/* What the rendering drew to the halves, to the images, see struct dr_image:
+ * for a barrier within it, after which its draws may read the images
+ */
+void
+dr_a3xx_merge_halves(struct dr_cmd_buffer *cmd)
+{
+   struct dr_render_state *r = &cmd->state.render;
+   bool merged = false;
+
+   u_foreach_bit(i, dr_a3xx_split128(r)) {
+      const struct dr_image *image =
+         r->color[i] ? container_of(r->color[i]->vk.image, struct dr_image, vk)
+                     : NULL;
+
+      if (!image || !image->halves.iova)
+         continue;
+      dr_a3xx_meta_halves(cmd, r->color[i], dr_a3xx_render_layers(r), true);
+      merged = true;
+   }
+
+   if (merged) {
+      dr_a3xx_emit_draw_init(&cmd->cs);
+      dr_a3xx_emit_render_targets(cmd);
+   }
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -314,6 +444,17 @@ dr_a3xx_CmdBeginRendering(VkCommandBuffer commandBuffer,
       .pStencilAttachment = info->pStencilAttachment ? &r->stencil_att : NULL,
    };
 
+   u_foreach_bit(i, dr_a3xx_split128(r)) {
+      struct dr_image *image =
+         r->color[i] ? container_of(r->color[i]->vk.image, struct dr_image, vk)
+                     : NULL;
+
+      /* all of it: what is outside of the area is put back at the end */
+      if (image && image->halves.needed && dr_a3xx_halves_iova(cmd, image))
+         dr_a3xx_meta_halves(cmd, r->color[i], dr_a3xx_render_layers(r),
+                             false);
+   }
+
    dr_a3xx_emit_draw_init(&cmd->cs);
    dr_a3xx_render_begin(cmd);
    if (cmd->rp_recording)
@@ -339,6 +480,15 @@ dr_a3xx_CmdEndRendering2EXT(VkCommandBuffer commandBuffer,
    dr_a3xx_render_end(cmd);
    dr_a3xx_emit_flush_all(&cmd->cs);
    r->active = false;
+
+   u_foreach_bit(i, dr_a3xx_split128(r)) {
+      const struct dr_image *image =
+         r->color[i] ? container_of(r->color[i]->vk.image, struct dr_image, vk)
+                     : NULL;
+
+      if (image && image->halves.iova)
+         dr_a3xx_meta_halves(cmd, r->color[i], dr_a3xx_render_layers(r), true);
+   }
 
    if (r->resolves && !(r->info.flags & VK_RENDERING_SUSPENDING_BIT)) {
       /* a copy: the draws of the resolves begin renderings of their own */
@@ -575,12 +725,17 @@ dr_a3xx_emit_program(struct dr_cmd_buffer *cmd, const struct dr_a3xx_stage *s_vs
               COND(fs->writes_pos, A3XX_SP_FS_OUTPUT_REG_DEPTH_ENABLE) |
               A3XX_SP_FS_OUTPUT_REG_DEPTH_REGID(posz_regid) |
               /* the second colour of the blending is as of another target */
-              A3XX_SP_FS_OUTPUT_REG_MRT(MAX2(1, nr) - 1 + fs->dual_src_blend));
+              A3XX_SP_FS_OUTPUT_REG_MRT(
+                 MAX2(1, nr ? dr_a3xx_target_count(r) : 0) - 1 +
+                 fs->dual_src_blend));
    dr_cs_pkt0(cs, REG_A3XX_SP_FS_MRT_REG(0), DR_A3XX_MAX_RTS);
    for (uint32_t i = 0; i < DR_A3XX_MAX_RTS; i++) {
-      const uint32_t reg = ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + i);
+      bool second;
+      uint32_t loc = i;
+      const int a = nr ? dr_a3xx_target_output(r, i, &second, &loc) : -1;
+      const uint32_t reg = ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + loc);
       enum pipe_format format =
-         i < nr ? vk_format_to_pipe_format(r->color_format[i])
+         a >= 0 ? vk_format_to_pipe_format(r->color_format[a])
                 : PIPE_FORMAT_NONE;
       if (r->samples > VK_SAMPLE_COUNT_1_BIT)
          format = dr_a3xx_ms_output(format);
@@ -998,14 +1153,17 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
    }
 
    for (uint32_t i = 0; i < DR_A3XX_MAX_RTS; i++) {
+      bool second;
+      uint32_t loc;
+      const int a = dr_a3xx_target_output(r, i, &second, &loc);
       const struct vk_color_blend_attachment_state *att =
-         &dyn->cb.attachments[i];
+         &dyn->cb.attachments[a >= 0 ? a : i];
       uint32_t control = 0, blend_control = 0;
 
-      if (i < r->color_count && r->color[i]) {
+      if (a >= 0 && r->color[a]) {
          const struct dr_image *image =
-            container_of(r->color[i]->vk.image, struct dr_image, vk);
-         const enum pipe_format format = r->color[i]->format;
+            container_of(r->color[a]->vk.image, struct dr_image, vk);
+         const enum pipe_format format = r->color[a]->format;
          const struct util_format_description *desc =
             util_format_description(format);
          const bool integer = util_format_is_pure_integer(format);
@@ -1014,18 +1172,22 @@ dr_a3xx_emit_blend(struct dr_cmd_buffer *cmd, const struct ir3_shader_variant *f
                                !util_format_is_srgb(format);
          /* what the shader does not write would get what is in r0 */
          const bool written =
-            VALIDREG(ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + i));
+            VALIDREG(ir3_find_output_regid(fs, FRAG_RESULT_DATA0 + loc));
          uint32_t write_mask =
-            written && (dyn->cb.color_write_enables & BITFIELD_BIT(i))
+            written && (dyn->cb.color_write_enables & BITFIELD_BIT(a))
                ? att->write_mask : 0;
-         /* two for each channel, see dr_a3xx_ms_output() */
+         /* two for each channel, see dr_a3xx_ms_output(); z and w the
+          * second half's x and y
+          */
+         if (second)
+            write_mask >>= 2;
          if (r->samples > VK_SAMPLE_COUNT_1_BIT &&
              util_format_get_max_channel_size(format) == 32)
             write_mask = (write_mask & 1) * 0x3 | (write_mask >> 1 & 1) * 0xc;
 
          const struct fdl_layout *layout =
-            &image->layout[dr_image_view_plane(r->color[i])];
-         pitch = fdl_pitch(layout, r->color[i]->vk.base_mip_level) /
+            &image->layout[dr_image_view_plane(r->color[a])];
+         pitch = fdl_pitch(layout, r->color[a]->vk.base_mip_level) /
                  layout->cpp;
 
          control = A3XX_RB_MRT_CONTROL_COMPONENT_ENABLE(write_mask) |
@@ -1132,11 +1294,15 @@ dr_a3xx_emit_depth_stencil(struct dr_cmd_buffer *cmd,
    struct dr_cs *cs = &cmd->cs;
 
    /* VkCompareOp is in the order of adreno_compare_func */
+   /* the draws again for the second halves: where the first ones were */
+   const bool z_write = depth && dyn->ds.depth.write_enable;
    dr_cs_reg0(cs, REG_A3XX_RB_DEPTH_CONTROL,
-              A3XX_RB_DEPTH_CONTROL_ZFUNC(dyn->ds.depth.compare_op) |
+              A3XX_RB_DEPTH_CONTROL_ZFUNC(r->half_pass && z_write
+                                             ? VK_COMPARE_OP_EQUAL
+                                             : dyn->ds.depth.compare_op) |
               COND(depth, A3XX_RB_DEPTH_CONTROL_Z_TEST_ENABLE |
                           A3XX_RB_DEPTH_CONTROL_Z_READ_ENABLE) |
-              COND(depth && dyn->ds.depth.write_enable,
+              COND(z_write && !r->half_pass,
                    A3XX_RB_DEPTH_CONTROL_Z_WRITE_ENABLE) |
               COND(dyn->rs.depth_clamp_enable,
                    A3XX_RB_DEPTH_CONTROL_Z_CLAMP_ENABLE) |
@@ -1164,7 +1330,7 @@ dr_a3xx_emit_depth_stencil(struct dr_cmd_buffer *cmd,
                  A3XX_RB_STENCILREFMASK_STENCILREF(faces[i]->reference) |
                  A3XX_RB_STENCILREFMASK_STENCILMASK(faces[i]->compare_mask) |
                  A3XX_RB_STENCILREFMASK_STENCILWRITEMASK(
-                    faces[i]->write_mask));
+                    r->half_pass ? 0 : faces[i]->write_mask));
    }
 }
 
@@ -1680,6 +1846,26 @@ dr_a3xx_next_sample(struct dr_cmd_buffer *cmd)
    return r->sample;
 }
 
+/* The second halves of the attachments of 128 bits with no target, see
+ * dr_a3xx_half_targets(): the draws are repeated for them, to the targets of
+ * the attachments, the others not written.  True if that is next; the first
+ * draws after.
+ */
+static bool
+dr_a3xx_next_half(struct dr_cmd_buffer *cmd)
+{
+   struct dr_render_state *r = &cmd->state.render;
+
+   if (!r->half_pass && !dr_a3xx_spilled(r))
+      return false;
+
+   r->half_pass = !r->half_pass;
+   dr_a3xx_emit_flush_all(&cmd->cs);
+   dr_a3xx_emit_render_targets(cmd);
+   cmd->state.dirty = DR_DIRTY_ALL;
+   return r->half_pass;
+}
+
 static void
 dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
              uint32_t instances, uint32_t first, int32_t vertex_offset,
@@ -1702,7 +1888,8 @@ dr_a3xx_draw(struct dr_cmd_buffer *cmd, bool indexed, uint32_t count,
          else
             dr_a3xx_draw_view(cmd, indexed, count, instances, first,
                               vertex_offset, first_instance, draw_id);
-      } while (dr_a3xx_next_sample(cmd) || dr_a3xx_next_window(cmd));
+      } while (dr_a3xx_next_sample(cmd) || dr_a3xx_next_window(cmd) ||
+               dr_a3xx_next_half(cmd));
    } while (views);
 }
 
@@ -1721,7 +1908,8 @@ dr_a3xx_draw_indirect(struct dr_cmd_buffer *cmd, bool indexed, uint32_t src,
       }
       do {
          dr_a3xx_draw_indirect_view(cmd, indexed, src, draw_count, stride);
-      } while (dr_a3xx_next_sample(cmd) || dr_a3xx_next_window(cmd));
+      } while (dr_a3xx_next_sample(cmd) || dr_a3xx_next_window(cmd) ||
+               dr_a3xx_next_half(cmd));
    } while (views);
 }
 

@@ -117,6 +117,16 @@ dr_a3xx_image_plane_layout(struct dr_image *image, uint32_t plane,
       layout->size += (uint64_t)slice->size0 *
                       u_minify(layout->depth0, level) * vk->array_layers;
    }
+
+   if (plane == 0 && vk->samples > VK_SAMPLE_COUNT_1_BIT &&
+       util_format_get_blocksize(format) == 16) {
+      struct dr_image halves = *image;
+
+      halves.row_pitch[0] = 0;
+      dr_a3xx_image_plane_layout(&halves, 0, PIPE_FORMAT_R32G32_UINT);
+      image->halves.needed = true;
+      image->halves.layout = halves.layout[0];
+   }
 }
 
 /* A view of what dr_a3xx_wide_ms() is for: a 2D array, of which a layer is a

@@ -48,6 +48,18 @@ struct dr_image {
     */
    uint64_t lrz_offset;
    uint32_t lrz_pitch;
+
+   /* a3xx: of 128 bits with samples, which the RB does not take, the two
+    * halves of R32G32 the renderings draw to, x and y then z and w, each of
+    * the layout: from and to the image at their beginning and their end, see
+    * dr_a3xx_meta_halves(); made when first drawn to
+    */
+   struct {
+      bool needed;
+      struct fdl_layout layout;
+      struct dr_bo *bo;
+      uint64_t iova;
+   } halves;
 };
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(dr_image, vk.base, VkImage,

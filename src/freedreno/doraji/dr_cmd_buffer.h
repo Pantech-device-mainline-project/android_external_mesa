@@ -62,6 +62,10 @@ struct dr_render_state {
    uint32_t window[2];
    /* a3xx: the sample the draws are for, see dr_a3xx_next_sample() */
    uint32_t sample;
+   /* a3xx: the draws are for the second halves that had no target, see
+    * dr_a3xx_next_half()
+    */
+   bool half_pass;
 
    /* the formats, which a secondary command buffer has too */
    uint32_t color_count;

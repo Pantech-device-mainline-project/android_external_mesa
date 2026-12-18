@@ -19,6 +19,7 @@
 #include "vk_meta.h"
 #include "vk_texcompress_etc2.h"
 
+#include "dr_bo.h"
 #include "dr_buffer.h"
 #include "dr_device.h"
 #include "dr_image.h"
@@ -928,6 +929,77 @@ dr_a3xx_meta_copy_array(struct dr_cmd_buffer *cmd,
       dr_a3xx_copy(cmd, &dst, false, &src, false, 1, pitch,
                    MIN2(dst.slice, layout->slices[level].size0) / pitch,
                    view->vk.layer_count);
+   }
+   dr_a3xx_meta_end(cmd, &save);
+   dr_a3xx_emit_flush_all(&cmd->cs);
+}
+
+/* The halves of an image of 128 bits with samples, see struct dr_image: 0
+ * after a failure
+ */
+uint64_t
+dr_a3xx_halves_iova(struct dr_cmd_buffer *cmd, struct dr_image *image)
+{
+   struct dr_device *dev = cmd->cs.dev;
+
+   simple_mtx_lock(&dev->array_mutex);
+   if (!image->halves.bo) {
+      VkResult result = dr_bo_create(dev, image->halves.layout.size * 2,
+                                     "halves", &image->halves.bo);
+      if (result == VK_SUCCESS)
+         image->halves.iova = image->halves.bo->iova;
+      else
+         vk_command_buffer_set_error(&cmd->vk, result);
+   }
+   simple_mtx_unlock(&dev->array_mutex);
+
+   return image->halves.iova;
+}
+
+/* The samples of the layers of a view of 128 bits to the halves of the image,
+ * or from them, see struct dr_image
+ */
+void
+dr_a3xx_meta_halves(struct dr_cmd_buffer *cmd, const struct dr_image_view *view,
+                    uint32_t layers, bool to_image)
+{
+   struct dr_image *image = container_of(view->vk.image, struct dr_image, vk);
+   const struct fdl_layout *layout = &image->layout[0];
+   const struct fdl_layout *half = &image->halves.layout;
+   const uint32_t level = view->vk.base_mip_level;
+   struct dr_a3xx_meta_save save;
+
+   if (!dr_a3xx_halves_iova(cmd, image))
+      return;
+
+   dr_a3xx_emit_flush_all(&cmd->cs);
+   dr_a3xx_meta_begin(cmd, &save);
+   for (uint32_t l = 0; l < layers; l++) {
+      const uint32_t layer = view->vk.base_array_layer + l;
+
+      for (uint32_t h = 0; h < 2; h++) {
+         /* the pixels, their samples as slices */
+         const struct dr_a3xx_rect img = {
+            .iova = dr_image_iova(image, level, layer) + h * 8,
+            .pitch = fdl_pitch(layout, level),
+            .slice = 16,
+            .stride = layout->cpp,
+         };
+         const struct dr_a3xx_rect part = {
+            .iova = image->halves.iova + h * half->size +
+                    fdl_surface_offset(half, level, layer),
+            .pitch = fdl_pitch(half, level),
+            .slice = 8,
+            .stride = half->cpp,
+         };
+
+         dr_a3xx_copy(cmd, to_image ? &img : &part,
+                      to_image ? layout->tile_mode : half->tile_mode,
+                      to_image ? &part : &img,
+                      to_image ? half->tile_mode : layout->tile_mode, 8,
+                      u_minify(layout->width0, level),
+                      u_minify(layout->height0, level), 4);
+      }
    }
    dr_a3xx_meta_end(cmd, &save);
    dr_a3xx_emit_flush_all(&cmd->cs);
