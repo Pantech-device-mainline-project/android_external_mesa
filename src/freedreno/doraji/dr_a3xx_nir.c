@@ -1388,7 +1388,8 @@ lower_samples(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 }
 
 /* The place in the targets, not in the part of them that is drawn to, see
- * dr_a3xx_next_window(), and that of the sample if it is run for each
+ * dr_a3xx_next_window(), and that of the sample if it is run for each; and
+ * the w right
  */
 static bool
 lower_frag_coord(nir_builder *b, nir_intrinsic_instr *intr, void *data)
@@ -1400,6 +1401,9 @@ lower_frag_coord(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 
    b->cursor = nir_after_instr(&intr->instr);
    nir_def *coord = &intr->def;
+   /* with the 4 samples the w of the hardware is 4 times what it is */
+   coord = nir_vector_insert_imm(
+      b, coord, nir_fmul_imm(b, nir_channel(b, coord, 3), 0.25), 3);
    if (state->options.per_sample) {
       nir_def *offset = build_sample_offset(b, state);
       nir_def *zw = nir_channels(b, coord, 0xc);
