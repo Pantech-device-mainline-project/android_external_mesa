@@ -553,3 +553,34 @@ dr_a3xx_image_msaa_supported(const VkPhysicalDeviceImageFormatInfo2 *info)
    return util_format_get_blocksizebits(
              vk_format_to_pipe_format(info->format)) <= 64;
 }
+
+/* What dr_a3xx_nir_pull_vertices() converts an attribute of the format with */
+uint32_t
+dr_a3xx_pull_format(enum pipe_format format, float *scale, float *scale_a)
+{
+   const struct util_format_description *desc = util_format_description(format);
+   const struct util_format_channel_description *ch =
+      &desc->channel[util_format_get_first_non_void_channel(format)];
+   const bool sign = ch->type == UTIL_FORMAT_TYPE_SIGNED;
+   const unsigned bits = ch->size;
+   const unsigned kind = bits == 8 ? 0 : bits == 16 ? 1 : bits == 32 ? 2 : 3;
+   const unsigned bits_a = kind == 3 ? 2 : bits;
+   enum dr_a3xx_pull_type type;
+
+   *scale = *scale_a = 1.0f;
+   if (ch->type == UTIL_FORMAT_TYPE_FLOAT) {
+      type = DR_A3XX_PULL_FLOAT;
+   } else if (ch->pure_integer) {
+      type = sign ? DR_A3XX_PULL_SINT : DR_A3XX_PULL_UINT;
+   } else if (ch->normalized) {
+      type = sign ? DR_A3XX_PULL_SNORM : DR_A3XX_PULL_UNORM;
+      *scale = 1.0 / (double)(BITFIELD64_MASK(bits - sign));
+      *scale_a = 1.0 / (double)(BITFIELD64_MASK(bits_a - sign));
+   } else {
+      type = sign ? DR_A3XX_PULL_SSCALED : DR_A3XX_PULL_USCALED;
+   }
+
+   return desc->nr_channels | kind << DR_A3XX_PULL_KIND_SHIFT |
+          type << DR_A3XX_PULL_TYPE_SHIFT |
+          COND(desc->swizzle[0] == PIPE_SWIZZLE_Z, DR_A3XX_PULL_BGRA);
+}

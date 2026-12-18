@@ -617,6 +617,22 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
                       DIV_ROUND_UP(storage_dw + ms_dw + ubos, 4), 1);
    }
 
+   /* a3xx zeroes the whole vertex past VFD_INDEX_MAX: with robust vertex
+    * inputs the shader loads the attributes of the vertices itself, in the
+    * constants GL has those of the transform feedback in
+    */
+   shader->pull_locs =
+      a3xx && info->stage == MESA_SHADER_VERTEX && info->robustness &&
+            info->robustness->vertex_inputs !=
+               VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT
+         ? dr_a3xx_nir_vertex_locs(nir)
+         : 0;
+   if (shader->pull_locs) {
+      ir3_const_alloc(&const_allocs, IR3_CONST_ALLOC_TFBO,
+                      util_bitcount(shader->pull_locs) * DR_A3XX_PULL_DW / 4,
+                      1);
+   }
+
    NIR_PASS(_, nir, nir_lower_explicit_io,
             nir_var_mem_ubo | nir_var_mem_ssbo,
             nir_address_format_32bit_index_offset);
@@ -720,6 +736,10 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
    NIR_PASS(_, nir, nir_lower_mem_access_bit_sizes, &mem_options);
 
    ir3_nir_lower_io(nir);
+   if (shader->pull_locs) {
+      NIR_PASS(_, nir, dr_a3xx_nir_pull_vertices, shader->pull_locs,
+               const_allocs.consts[IR3_CONST_ALLOC_TFBO].offset_vec4 * 4);
+   }
    if (a3xx && info->stage == MESA_SHADER_FRAGMENT) {
       const uint32_t dword =
          const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
@@ -869,6 +889,7 @@ dr_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
    blob_write_uint8(blob, shader->clamps_depth);
    blob_write_uint8(blob, shader->ms_sizes);
    blob_write_uint8(blob, shader->tex_lods);
+   blob_write_uint32(blob, shader->pull_locs);
    dr_variant_write(blob, shader->variant);
    blob_write_uint8(blob, shader->clip_fs != NULL);
    if (shader->clip_fs)
@@ -903,6 +924,7 @@ dr_shader_deserialize(struct vk_device *vk_dev, struct blob_reader *blob,
    shader->clamps_depth = blob_read_uint8(blob);
    shader->ms_sizes = blob_read_uint8(blob);
    shader->tex_lods = blob_read_uint8(blob);
+   shader->pull_locs = blob_read_uint32(blob);
    if (!blob->overrun)
       shader->variant = dr_variant_read(blob, dev->pdev->compiler);
 

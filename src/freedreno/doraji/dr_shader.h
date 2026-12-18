@@ -142,6 +142,10 @@ struct dr_shader {
    bool ms_sizes;
    /* a3xx: the shader queries the levels of its textures */
    bool tex_lods;
+   /* a3xx: the locations of the attributes the vertex shader loads itself,
+    * see dr_a3xx_nir_pull_vertices()
+    */
+   uint32_t pull_locs;
 
    /* a vertex shader of a3xx with clip distances or the depth clamped and no
     * fragment shader: the one that does it

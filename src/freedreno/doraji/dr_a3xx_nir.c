@@ -1844,3 +1844,202 @@ dr_a3xx_nir_ms_outputs(nir_shader *nir,
                                      nir_metadata_control_flow,
                                      (void *)targets);
 }
+
+/* The locations of the attributes of a vertex shader */
+uint32_t
+dr_a3xx_nir_vertex_locs(nir_shader *nir)
+{
+   uint32_t locs = 0;
+
+   nir_foreach_shader_in_variable(var, nir) {
+      if (var->data.location < VERT_ATTRIB_GENERIC0)
+         continue;
+      locs |= BITFIELD_RANGE(var->data.location - VERT_ATTRIB_GENERIC0,
+                             glsl_count_attribute_slots(var->type, true));
+   }
+
+   return locs;
+}
+
+/* Component c of an attribute that is in the dwords w from its first byte */
+static nir_def *
+pull_component(nir_builder *b, nir_def **w, nir_def *fmt, nir_def *scale,
+               unsigned c)
+{
+   static const unsigned sizes[4][4] = {
+      { 8, 8, 8, 8 }, { 16, 16, 16, 16 }, { 32, 32, 32, 32 }, { 10, 10, 10, 2 },
+   };
+   nir_def *kind =
+      nir_iand_imm(b, nir_ushr_imm(b, fmt, DR_A3XX_PULL_KIND_SHIFT), 3);
+   nir_def *type =
+      nir_iand_imm(b, nir_ushr_imm(b, fmt, DR_A3XX_PULL_TYPE_SHIFT), 7);
+   nir_def *raw = NULL, *sx = NULL;
+
+   for (int k = 3; k >= 0; k--) {
+      const unsigned bits = sizes[k][c];
+      nir_def *v;
+
+      switch (k) {
+      case 0:
+         v = nir_ushr_imm(b, w[0], 8 * c);
+         break;
+      case 1:
+         v = nir_ushr_imm(b, w[c / 2], 16 * (c & 1));
+         break;
+      case 2:
+         v = w[c];
+         break;
+      default:
+         v = nir_ushr_imm(b, w[0], 10 * c);
+         break;
+      }
+
+      nir_def *u = v, *s = v;
+      if (bits < 32) {
+         u = nir_iand_imm(b, v, BITFIELD_MASK(bits));
+         s = nir_ishr_imm(b, nir_ishl_imm(b, v, 32 - bits), 32 - bits);
+      }
+      if (!raw) {
+         raw = u;
+         sx = s;
+      } else {
+         nir_def *is = nir_ieq_imm(b, kind, k);
+         raw = nir_bcsel(b, is, u, raw);
+         sx = nir_bcsel(b, is, s, sx);
+      }
+   }
+
+   nir_def *uf = nir_u2f32(b, raw), *sf = nir_i2f32(b, sx);
+   nir_def *flt = nir_bcsel(b, nir_ieq_imm(b, kind, 1),
+                            nir_f2f32(b, nir_u2u16(b, raw)), raw);
+   nir_def *res = raw;
+   res = nir_bcsel(b, nir_ieq_imm(b, type, DR_A3XX_PULL_SINT), sx, res);
+   res = nir_bcsel(b, nir_ieq_imm(b, type, DR_A3XX_PULL_FLOAT), flt, res);
+   res = nir_bcsel(b, nir_ieq_imm(b, type, DR_A3XX_PULL_USCALED), uf, res);
+   res = nir_bcsel(b, nir_ieq_imm(b, type, DR_A3XX_PULL_SSCALED), sf, res);
+   res = nir_bcsel(b, nir_ieq_imm(b, type, DR_A3XX_PULL_UNORM),
+                   nir_fmul(b, uf, scale), res);
+   res = nir_bcsel(b, nir_ieq_imm(b, type, DR_A3XX_PULL_SNORM),
+                   nir_fmax(b, nir_fmul(b, sf, scale), nir_imm_float(b, -1.0f)),
+                   res);
+   return res;
+}
+
+struct pull_options {
+   uint32_t locs;
+   uint32_t dword;
+};
+
+static bool
+pull_input(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   const struct pull_options *options = data;
+
+   if (intr->intrinsic != nir_intrinsic_load_input)
+      return false;
+
+   const nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
+   nir_src *offset = nir_get_io_offset_src(intr);
+   if (sem.location < VERT_ATTRIB_GENERIC0 || !nir_src_is_const(*offset))
+      return false;
+   const unsigned loc =
+      sem.location - VERT_ATTRIB_GENERIC0 + nir_src_as_uint(*offset);
+   if (!(options->locs & BITFIELD_BIT(loc)))
+      return false;
+   const unsigned entry =
+      options->dword +
+      util_bitcount(options->locs & BITFIELD_MASK(loc)) * DR_A3XX_PULL_DW;
+
+   b->cursor = nir_after_instr(&intr->instr);
+   nir_def *zero = nir_imm_int(b, 0);
+   nir_def *e = nir_load_const_ir3(b, 4, 32, zero, .base = entry);
+   nir_def *e2 = nir_load_const_ir3(b, 4, 32, zero, .base = entry + 4);
+   nir_def *fmt = nir_channel(b, e, 3);
+   nir_def *on = nir_test_mask(b, fmt, DR_A3XX_PULL_ON);
+
+   nir_push_if(b, on);
+
+   nir_def *index =
+      nir_iadd(b, nir_load_vertex_id_zero_base(b), nir_load_first_vertex(b));
+   nir_def *inside = nir_ult(b, index, nir_channel(b, e, 2));
+   nir_def *addr = nir_iadd(b, nir_channel(b, e, 0),
+                            nir_imul(b, index, nir_channel(b, e, 1)));
+   nir_def *lo = nir_iand_imm(b, addr, 3);
+   nir_def *base = nir_iand_imm(b, addr, ~3u);
+   /* the dwords the attribute is in, none past the buffer */
+   nir_def *dwords = nir_bcsel(
+      b, inside,
+      nir_ushr_imm(b, nir_iadd(b, nir_iadd_imm(b, lo, 3), nir_channel(b, e2, 0)),
+                   2),
+      zero);
+
+   nir_def *d[5];
+   for (unsigned k = 0; k < 5; k++) {
+      nir_push_if(b, nir_ult(b, nir_imm_int(b, k), dwords));
+      nir_def *v = nir_load_global(b, 1, 32, nir_iadd_imm(b, base, 4 * k),
+                                   .access = ACCESS_NON_WRITEABLE,
+                                   .align_mul = 4);
+      nir_pop_if(b, NULL);
+      d[k] = nir_if_phi(b, v, zero);
+   }
+
+   /* from the first byte */
+   nir_def *shift = nir_ishl_imm(b, lo, 3);
+   nir_def *aligned = nir_ieq_imm(b, lo, 0);
+   nir_def *w[4];
+   for (unsigned k = 0; k < 4; k++) {
+      w[k] = nir_bcsel(
+         b, aligned, d[k],
+         nir_ior(b, nir_ushr(b, d[k], shift),
+                 nir_ishl(b, d[k + 1], nir_isub_imm(b, 32, shift))));
+   }
+
+   nir_def *comps[4];
+   for (unsigned c = 0; c < 4; c++)
+      comps[c] = pull_component(b, w, fmt, nir_channel(b, e2, c == 3 ? 2 : 1), c);
+
+   nir_def *bgra = nir_test_mask(b, fmt, DR_A3XX_PULL_BGRA);
+   nir_def *red = comps[0];
+   comps[0] = nir_bcsel(b, bgra, comps[2], red);
+   comps[2] = nir_bcsel(b, bgra, red, comps[2]);
+
+   /* those the format has not as (0, 0, 0, 1) */
+   nir_def *type =
+      nir_iand_imm(b, nir_ushr_imm(b, fmt, DR_A3XX_PULL_TYPE_SHIFT), 7);
+   nir_def *integer = nir_uge_imm(b, type, DR_A3XX_PULL_UINT);
+   integer = nir_iand(b, integer, nir_ilt_imm(b, type, DR_A3XX_PULL_FLOAT));
+   nir_def *one = nir_bcsel(b, integer, nir_imm_int(b, 1), nir_imm_float(b, 1.0f));
+   nir_def *count = nir_iand_imm(b, fmt, 7);
+   for (unsigned c = 0; c < 4; c++) {
+      comps[c] = nir_bcsel(b, nir_ult(b, nir_imm_int(b, c), count), comps[c],
+                           c == 3 ? one : zero);
+   }
+   nir_def *pulled = nir_vec(b, comps, 4);
+
+   nir_pop_if(b, NULL);
+   pulled = nir_if_phi(b, pulled, nir_imm_zero(b, 4, 32));
+
+   const unsigned comp = nir_intrinsic_component(intr);
+   nir_def *res = nir_channels(b, pulled,
+                               BITFIELD_MASK(intr->def.num_components) << comp);
+   if (intr->def.bit_size == 16) {
+      res = nir_alu_type_get_base_type(nir_intrinsic_dest_type(intr)) ==
+                  nir_type_float
+               ? nir_f2f16(b, res)
+               : nir_u2u16(b, res);
+   }
+   res = nir_bcsel(b, on, res, &intr->def);
+   /* the blocks are new: all the uses but that of the select */
+   nir_def_rewrite_uses(&intr->def, res);
+   nir_src_rewrite(&nir_def_as_alu(res)->src[2].src, &intr->def);
+   return true;
+}
+
+bool
+dr_a3xx_nir_pull_vertices(nir_shader *nir, uint32_t locs, uint32_t dword)
+{
+   const struct pull_options options = { .locs = locs, .dword = dword };
+
+   return nir_shader_intrinsics_pass(nir, pull_input, nir_metadata_none,
+                                     (void *)&options);
+}

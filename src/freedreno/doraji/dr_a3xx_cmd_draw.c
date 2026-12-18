@@ -654,6 +654,7 @@ dr_a3xx_emit_vertex_input(struct dr_cmd_buffer *cmd, const struct dr_shader *sha
    const bool sysvals = VALIDREG(vertex_regid) || VALIDREG(instance_regid);
    struct dr_cs *cs = &cmd->cs;
    uint32_t inputs[DR_A3XX_MAX_VBS], count = 0, total_in = 0;
+   uint32_t pull[32 * DR_A3XX_PULL_DW] = { 0 };
 
    cmd->state.max_vertex = ~0u;
    cmd->state.instanced = 0;
@@ -683,10 +684,34 @@ dr_a3xx_emit_vertex_input(struct dr_cmd_buffer *cmd, const struct dr_shader *sha
       const uint32_t stride = dyn->vi_binding_strides[attr->binding];
       const bool instanced =
          binding->input_rate == VK_VERTEX_INPUT_RATE_INSTANCE;
+      /* those of the vertices the shader loads, see
+       * dr_a3xx_nir_pull_vertices()
+       */
+      const bool pulled =
+         (shader->pull_locs & BITFIELD_BIT(loc)) && !instanced;
+      if (pulled) {
+         uint32_t *entry =
+            &pull[util_bitcount(shader->pull_locs & BITFIELD_MASK(loc)) *
+                  DR_A3XX_PULL_DW];
+         float scale, scale_a;
+         const bool fits = vb->size >= (uint64_t)attr->offset + size;
+
+         entry[0] = vb->iova + attr->offset;
+         entry[1] = stride;
+         entry[2] = !fits ? 0
+                    : stride ? (vb->size - attr->offset - size) / stride + 1
+                             : ~0u;
+         entry[3] = dr_a3xx_pull_format(format, &scale, &scale_a) |
+                    DR_A3XX_PULL_ON;
+         entry[4] = size;
+         entry[5] = fui(scale);
+         entry[6] = fui(scale_a);
+      }
+
       /* Zeroes when not one is in the buffer, and no vertex past the last
        * there
        */
-      const bool none = vb->size < (uint64_t)attr->offset + size;
+      const bool none = pulled || vb->size < (uint64_t)attr->offset + size;
       if (!none && stride && !instanced) {
          cmd->state.max_vertex =
             MIN2(cmd->state.max_vertex,
@@ -729,6 +754,16 @@ dr_a3xx_emit_vertex_input(struct dr_cmd_buffer *cmd, const struct dr_shader *sha
    }
 
    cmd->state.fetch_count = count;
+
+   const struct ir3_const_allocation *pull_alloc =
+      &ir3_const_state(vs)->allocs.consts[IR3_CONST_ALLOC_TFBO];
+   if (shader->pull_locs && pull_alloc->size_vec4 &&
+       pull_alloc->offset_vec4 < vs->constlen) {
+      dr_a3xx_emit_consts(cs, MESA_SHADER_VERTEX, pull_alloc->offset_vec4,
+                          MIN2(pull_alloc->size_vec4,
+                               vs->constlen - pull_alloc->offset_vec4) * 4,
+                          pull);
+   }
 
    /* the hardware takes no draw without a vertex buffer: a byte of the
     * shader

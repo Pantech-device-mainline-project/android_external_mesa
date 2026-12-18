@@ -349,6 +349,35 @@ dr_a3xx_wg_quads(const uint16_t size[3])
 
 bool dr_a3xx_nir_fold_workgroup(struct nir_shader *nir);
 
+/* A vertex shader with robust vertex inputs: the attributes of the vertices
+ * it loads itself, past the buffer zero, as the hardware has the whole vertex
+ * zero and of the index 0 past VFD_INDEX_MAX.  DR_A3XX_PULL_DW dwords for each
+ * location it has: the address, the stride, how many are in the buffer, the
+ * format, its size in bytes, and the scales of the normalized ones.
+ */
+#define DR_A3XX_PULL_DW 8
+/* the format: the components, what each is, how it converts, whether the
+ * shader loads it
+ */
+#define DR_A3XX_PULL_KIND_SHIFT 3 /* 8, 16, 32 bits, 10_10_10_2 */
+#define DR_A3XX_PULL_TYPE_SHIFT 5
+#define DR_A3XX_PULL_BGRA (1u << 8)
+#define DR_A3XX_PULL_ON (1u << 9)
+enum dr_a3xx_pull_type {
+   DR_A3XX_PULL_UNORM,
+   DR_A3XX_PULL_SNORM,
+   DR_A3XX_PULL_USCALED,
+   DR_A3XX_PULL_SSCALED,
+   DR_A3XX_PULL_UINT,
+   DR_A3XX_PULL_SINT,
+   DR_A3XX_PULL_FLOAT,
+};
+uint32_t dr_a3xx_pull_format(enum pipe_format format, float *scale,
+                             float *scale_a);
+uint32_t dr_a3xx_nir_vertex_locs(struct nir_shader *nir);
+bool dr_a3xx_nir_pull_vertices(struct nir_shader *nir, uint32_t locs,
+                               uint32_t dword);
+
 /* dr_a3xx_cmd_descriptors.c: the constants of a shader but the driver params */
 void dr_a3xx_emit_consts(struct dr_cs *cs, mesa_shader_stage stage,
                          uint32_t vec4, uint32_t dwords,
