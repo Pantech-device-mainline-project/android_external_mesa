@@ -1737,6 +1737,70 @@ dr_a3xx_nir_clamp_depth(nir_shader *nir, uint32_t dword)
                               nir_metadata_control_flow, of);
 }
 
+struct big_shared {
+   uint32_t iova;
+   uint32_t size;
+};
+
+static bool
+lower_big_shared(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   const struct big_shared *state = data;
+
+   if (intr->intrinsic != nir_intrinsic_load_shared &&
+       intr->intrinsic != nir_intrinsic_store_shared)
+      return false;
+
+   const bool load = intr->intrinsic == nir_intrinsic_load_shared;
+
+   b->cursor = nir_before_instr(&intr->instr);
+
+   nir_def *id = nir_load_workgroup_id(b);
+   nir_def *count = nir_load_num_workgroups(b);
+   nir_def *index = nir_iadd(
+      b, nir_channel(b, id, 0),
+      nir_imul(b, nir_channel(b, count, 0),
+               nir_iadd(b, nir_channel(b, id, 1),
+                        nir_imul(b, nir_channel(b, count, 1),
+                                 nir_channel(b, id, 2)))));
+   nir_def *addr = nir_iadd(
+      b,
+      nir_iadd_imm(b, intr->src[load ? 0 : 1].ssa,
+                   state->iova + nir_intrinsic_base(intr)),
+      nir_imul_imm(b, nir_iand_imm(b, index, DR_A3XX_BIG_SHARED_SLOTS - 1),
+                   state->size));
+
+   if (load) {
+      nir_def_replace(&intr->def,
+                      nir_load_global(b, intr->def.num_components,
+                                      intr->def.bit_size, addr,
+                                      .align_mul = 4));
+   } else {
+      nir_store_global(b, intr->src[0].ssa, addr,
+                       .write_mask = nir_intrinsic_write_mask(intr),
+                       .align_mul = 4);
+      nir_instr_remove(&intr->instr);
+   }
+   return true;
+}
+
+/* The shared memory of a workgroup in the hardware is 8 KiB.  One that needs
+ * more has it in memory at iova instead, size bytes for each of the last
+ * workgroups: they are run in order, and those of the 4 SPs are not that far
+ * from each other.
+ *
+ * Before nir_lower_compute_system_values().
+ */
+bool
+dr_a3xx_nir_lower_big_shared(nir_shader *nir, uint32_t iova, uint32_t size)
+{
+   const struct big_shared state = { .iova = iova, .size = size };
+
+   return nir_shader_intrinsics_pass(nir, lower_big_shared,
+                                     nir_metadata_control_flow,
+                                     (void *)&state);
+}
+
 bool
 dr_a3xx_nir_has_shared_atomics(nir_shader *nir)
 {

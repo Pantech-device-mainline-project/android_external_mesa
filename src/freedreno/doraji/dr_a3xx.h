@@ -384,6 +384,12 @@ void dr_a3xx_nir_write_z(struct nir_shader *nir);
 void dr_a3xx_nir_clamp_depth(struct nir_shader *nir, uint32_t dword);
 bool dr_a3xx_nir_lower_tex_buf(struct nir_shader *nir);
 bool dr_a3xx_nir_has_shared_atomics(struct nir_shader *nir);
+/* the memory of a workgroup in the hardware: addresses past it wrap */
+#define DR_A3XX_LOCAL_MEM_SIZE 8192
+/* the workgroups that have their own memory otherwise, a power of two */
+#define DR_A3XX_BIG_SHARED_SLOTS 256
+bool dr_a3xx_nir_lower_big_shared(struct nir_shader *nir, uint32_t iova,
+                                  uint32_t size);
 
 /* Of a workgroup: 2x2 invocations each, the ones at an odd edge not full */
 static inline uint32_t

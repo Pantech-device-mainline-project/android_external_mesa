@@ -161,6 +161,11 @@ struct dr_shader {
       uint32_t per_fiber_size;
       uint32_t per_sp_size;
    } pvtmem;
+
+   /* a3xx: the shared memory of the workgroups that does not fit that of
+    * the hardware, see dr_a3xx_nir_lower_big_shared()
+    */
+   struct dr_bo *shared_bo;
 };
 
 static inline const struct dr_slot *

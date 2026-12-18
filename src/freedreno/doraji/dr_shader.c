@@ -313,6 +313,8 @@ dr_shader_destroy(struct vk_device *vk_dev, struct vk_shader *vk_shader,
    }
    if (shader->pvtmem.bo)
       dr_bo_destroy(dev, shader->pvtmem.bo);
+   if (shader->shared_bo)
+      dr_bo_destroy(dev, shader->shared_bo);
    if (shader->clip_fs)
       dr_shader_destroy(vk_dev, &shader->clip_fs->vk, alloc);
    ralloc_free(shader->variant);
@@ -755,6 +757,22 @@ dr_compile_shader(struct dr_device *dev, struct vk_shader_compile_info *info,
                   align(nir->info.shared_size, 16), 16);
       }
 
+      if (a3xx && nir->info.shared_size > DR_A3XX_LOCAL_MEM_SIZE &&
+          !dr_a3xx_nir_has_shared_atomics(nir)) {
+         const uint32_t size = align(nir->info.shared_size, 64);
+
+         const VkResult bo_result =
+            dr_bo_create(dev, size * DR_A3XX_BIG_SHARED_SLOTS, "shared",
+                         &shader->shared_bo);
+         if (bo_result != VK_SUCCESS) {
+            ralloc_free(nir);
+            dr_shader_destroy(&dev->vk, &shader->vk, alloc);
+            return bo_result;
+         }
+         NIR_PASS(_, nir, dr_a3xx_nir_lower_big_shared,
+                  shader->shared_bo->iova, size);
+      }
+
       const struct nir_lower_compute_system_values_options cs_options = {
          .has_base_workgroup_id = true,
       };
@@ -929,6 +947,10 @@ dr_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
 {
    const struct dr_shader *shader =
       container_of(vk_shader, struct dr_shader, vk);
+
+   /* its address is in the instructions */
+   if (shader->shared_bo)
+      return false;
 
    blob_write_uint32(blob, vk_shader->stage);
    blob_write_bytes(blob, &shader->slots, sizeof(shader->slots));
