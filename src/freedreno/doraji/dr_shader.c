@@ -102,12 +102,58 @@ speculate_ubo_load(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    return true;
 }
 
+static bool
+dr_a3xx_terminate_to_demote(nir_builder *b, nir_intrinsic_instr *intr,
+                            void *data)
+{
+   if (intr->intrinsic == nir_intrinsic_terminate)
+      intr->intrinsic = nir_intrinsic_demote;
+   else if (intr->intrinsic == nir_intrinsic_terminate_if)
+      intr->intrinsic = nir_intrinsic_demote_if;
+   else
+      return false;
+   return true;
+}
+
+static bool
+dr_writes_memory(nir_shader *nir)
+{
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_intrinsic_writes_external_memory(
+                   nir_instr_as_intrinsic(instr)))
+               return true;
+         }
+      }
+   }
+   return false;
+}
+
 static void
 dr_preprocess_nir(struct vk_physical_device *vk_pdev, nir_shader *nir,
                   const struct vk_pipeline_robustness_state *rs)
 {
    struct dr_physical_device *pdev =
       container_of(vk_pdev, struct dr_physical_device, vk);
+
+   /* a3xx hangs in a draw whose shader jumps past the rest after a kill: the
+    * fragment goes on as a helper instead, with nothing after to tell, and
+    * the kill out of the branch where it can be
+    */
+   if (nir->info.stage == MESA_SHADER_FRAGMENT && pdev->info->chip == 3 &&
+       !dr_writes_memory(nir)) {
+      bool progress = false;
+      NIR_PASS(progress, nir, nir_shader_intrinsics_pass,
+               dr_a3xx_terminate_to_demote, nir_metadata_control_flow, NULL);
+      if (progress) {
+         const nir_opt_peephole_select_options options = {
+            .discard_ok = true,
+         };
+         NIR_PASS(_, nir, nir_opt_peephole_select, &options);
+      }
+   }
 
    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
       bool progress = false;
