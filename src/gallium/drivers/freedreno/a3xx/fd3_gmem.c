@@ -142,6 +142,12 @@ use_hw_binning(struct fd_batch *batch)
    if (gmem->minx || gmem->miny)
       return false;
 
+   /* The vertex count a streamout shader places its outputs by only counts
+    * the vertices the visibility stream lets through for the tile.
+    */
+   if (batch->streamout)
+      return false;
+
    if ((gmem->maxpw * gmem->maxph) > 32)
       return false;
 

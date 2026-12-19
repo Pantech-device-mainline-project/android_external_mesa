@@ -173,6 +173,9 @@ fd3_draw_vbo(struct fd_context *ctx, const struct pipe_draw_info *info,
 
    ir3_update_max_tf_vtx(ctx, vp);
 
+   if (ctx->streamout.max_tf_vtx > 0)
+      ctx->batch->streamout = true;
+
    /* do regular pass first: */
 
    if (unlikely(ctx->stats_users > 0)) {

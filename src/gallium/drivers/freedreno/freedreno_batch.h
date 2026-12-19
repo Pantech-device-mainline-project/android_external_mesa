@@ -114,6 +114,7 @@ struct fd_batch {
    bool needs_flush : 1;
    bool flushed : 1;
    bool tessellation : 1; /* tessellation used in batch */
+   bool streamout : 1; /* a vertex shader in the batch writes streamout buffers */
    bool apply_indirect_multi_binning_quirk : 1; /* see indirect_multi_binning_quirk */
 
    /* Keep track if WAIT_FOR_IDLE is needed for registers we need
