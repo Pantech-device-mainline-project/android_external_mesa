@@ -62,6 +62,32 @@ fd3_screen_is_format_supported(struct pipe_screen *pscreen,
       retval |= PIPE_BIND_DEPTH_STENCIL;
    }
 
+   /* The storage images are global memory to the shaders, which pack and
+    * unpack the texels: the formats GLES 3.1 has for them
+    */
+   if (usage & PIPE_BIND_SHADER_IMAGE) {
+      switch (format) {
+      case PIPE_FORMAT_R32G32B32A32_FLOAT:
+      case PIPE_FORMAT_R16G16B16A16_FLOAT:
+      case PIPE_FORMAT_R32_FLOAT:
+      case PIPE_FORMAT_R8G8B8A8_UNORM:
+      case PIPE_FORMAT_R8G8B8A8_SNORM:
+      case PIPE_FORMAT_R32G32B32A32_SINT:
+      case PIPE_FORMAT_R16G16B16A16_SINT:
+      case PIPE_FORMAT_R8G8B8A8_SINT:
+      case PIPE_FORMAT_R32_SINT:
+      case PIPE_FORMAT_R32G32B32A32_UINT:
+      case PIPE_FORMAT_R16G16B16A16_UINT:
+      case PIPE_FORMAT_R8G8B8A8_UINT:
+      case PIPE_FORMAT_R32_UINT:
+         if (fd3_pipe2tex(format) != TFMT_NONE)
+            retval |= PIPE_BIND_SHADER_IMAGE;
+         break;
+      default:
+         break;
+      }
+   }
+
    if ((usage & PIPE_BIND_INDEX_BUFFER) &&
        (fd_pipe2index(format) != (enum pc_di_index_size) ~0)) {
       retval |= PIPE_BIND_INDEX_BUFFER;

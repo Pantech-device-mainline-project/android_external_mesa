@@ -28,6 +28,11 @@ struct fd3_context {
     */
    struct fd_bo *vsc_size_mem;
 
+   /* The shared memory of the workgroups that the hardware has no room for,
+    * made with the first dispatch that needs it
+    */
+   struct fd_bo *cs_shared_bo;
+
    struct u_upload_mgr *border_color_uploader;
    struct pipe_resource *border_color_buf;
 

@@ -295,16 +295,37 @@ ir3_shader_state_create_from_nir(struct fd_context *ctx, nir_shader *nir,
       .real_wavesize = real_wavesize,
    };
 
-   if (ctx->screen->gen == 3 && nir->info.num_ssbos) {
-      /* the addresses and the sizes of the storage buffers */
+   const bool big_shared =
+      ctx->screen->gen == 3 && fd3_nir_needs_big_shared(nir);
+
+   if (ctx->screen->gen == 3 &&
+       (nir->info.num_ssbos || nir->info.num_images || big_shared)) {
+      /* the addresses and the sizes of the storage buffers, and of the
+       * shared memory the hardware has no room for
+       */
+      const uint32_t entries =
+         big_shared ? FD3_BIG_SHARED_ENTRY + 1 : nir->info.num_ssbos;
+      const uint32_t dwords =
+         nir->info.num_images
+            ? FD3_IMAGE_BASE_DW + nir->info.num_images * FD3_IMAGE_DW
+            : entries * FD3_SSBO_DW;
+
       ir3_const_alloc(&options.const_allocs,
                       IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET,
-                      DIV_ROUND_UP(nir->info.num_ssbos * FD3_SSBO_DW, 4), 1);
-      NIR_PASS(_, nir, fd3_nir_lower_ssbos,
-               options.const_allocs
-                  .consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
-                  .offset_vec4);
+                      DIV_ROUND_UP(dwords, 4), 1);
+
+      const uint32_t table_vec4 =
+         options.const_allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
+            .offset_vec4;
+
+      NIR_PASS(_, nir, fd3_nir_lower_ssbos, table_vec4);
       nir->info.num_ssbos = 0;
+      if (big_shared)
+         NIR_PASS(_, nir, fd3_nir_lower_big_shared, table_vec4);
+      if (nir->info.num_images) {
+         NIR_PASS(_, nir, fd3_nir_lower_images, table_vec4);
+         nir->info.num_images = 0;
+      }
    }
 
    if (ctx->screen->gen == 3 && nir->info.stage == MESA_SHADER_COMPUTE) {

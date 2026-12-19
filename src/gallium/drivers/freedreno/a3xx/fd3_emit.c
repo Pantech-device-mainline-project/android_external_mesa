@@ -872,10 +872,27 @@ emit_ssbo_table(struct fd_context *ctx, struct fd_ringbuffer *ring,
                      CP_LOAD_STATE_0_NUM_UNIT(vec4 * 2));
    OUT_RING(ring, CP_LOAD_STATE_1_EXT_SRC_ADDR(0) |
                      CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS));
-   for (uint32_t i = 0; i < vec4 * 4 / FD3_SSBO_DW; i++) {
+   const uint32_t dwords = vec4 * 4;
+   uint32_t dw = 0;
+
+   for (uint32_t i = 0; dw < MIN2(dwords, FD3_IMAGE_BASE_DW) &&
+                        i <= FD3_BIG_SHARED_ENTRY;
+        i++, dw += FD3_SSBO_DW) {
+      if (i == FD3_BIG_SHARED_ENTRY) {
+         struct fd3_context *fd3_ctx = fd3_context(ctx);
+         const uint32_t size = FD3_BIG_SHARED_SLOTS * FD3_MAX_SHARED_SIZE;
+
+         if (!fd3_ctx->cs_shared_bo) {
+            fd3_ctx->cs_shared_bo =
+               fd_bo_new(ctx->screen->dev, size, 0, "cs_shared");
+         }
+         OUT_RELOC(ring, fd3_ctx->cs_shared_bo, 0, 0, 0);
+         OUT_RING(ring, size);
+         continue;
+      }
+
       const struct pipe_shader_buffer *buf =
-         i < PIPE_MAX_SHADER_BUFFERS && (so->enabled_mask & BITFIELD_BIT(i))
-            ? &so->sb[i] : NULL;
+         (so->enabled_mask & BITFIELD_BIT(i)) ? &so->sb[i] : NULL;
 
       if (buf && buf->buffer) {
          OUT_RELOC(ring, fd_resource(buf->buffer)->bo, buf->buffer_offset, 0,
@@ -886,6 +903,52 @@ emit_ssbo_table(struct fd_context *ctx, struct fd_ringbuffer *ring,
          OUT_RING(ring, 0);
       }
    }
+   for (; dw < MIN2(dwords, FD3_IMAGE_BASE_DW); dw++)
+      OUT_RING(ring, 0);
+
+   const struct fd_shaderimg_stateobj *imgs = &ctx->shaderimg[v->type];
+
+   for (uint32_t i = 0; dw + FD3_IMAGE_DW <= dwords; i++, dw += FD3_IMAGE_DW) {
+      const struct pipe_image_view *img =
+         i < FD3_MAX_IMAGES && (imgs->enabled_mask & BITFIELD_BIT(i))
+            ? &imgs->si[i] : NULL;
+      uint32_t desc[FD3_IMAGE_DW] = {0};
+
+      if (!img || !img->resource) {
+         for (uint32_t d = 0; d < FD3_IMAGE_DW; d++)
+            OUT_RING(ring, 0);
+         continue;
+      }
+
+      struct fd_resource *rsc = fd_resource(img->resource);
+      const struct pipe_resource *prsc = img->resource;
+      uint32_t offset;
+
+      if (prsc->target == PIPE_BUFFER) {
+         offset = img->u.buf.offset;
+         desc[FD3_IMAGE_WIDTH] =
+            img->u.buf.size / util_format_get_blocksize(img->format);
+         desc[FD3_IMAGE_HEIGHT] = desc[FD3_IMAGE_DEPTH] = 1;
+      } else {
+         const unsigned level = img->u.tex.level;
+
+         offset = fd_resource_offset(rsc, level, img->u.tex.first_layer);
+         desc[FD3_IMAGE_PITCH] = fd_resource_pitch(rsc, level);
+         desc[FD3_IMAGE_SLICE] = fd_resource_layer_stride(rsc, level);
+         desc[FD3_IMAGE_WIDTH] = u_minify(prsc->width0, level);
+         desc[FD3_IMAGE_HEIGHT] = u_minify(prsc->height0, level);
+         desc[FD3_IMAGE_DEPTH] =
+            prsc->target == PIPE_TEXTURE_3D
+               ? u_minify(prsc->depth0, level)
+               : img->u.tex.last_layer - img->u.tex.first_layer + 1;
+      }
+
+      OUT_RELOC(ring, rsc->bo, offset, 0, 0);
+      for (uint32_t d = 1; d < FD3_IMAGE_DW; d++)
+         OUT_RING(ring, desc[d]);
+   }
+   for (; dw < dwords; dw++)
+      OUT_RING(ring, 0);
 }
 
 /* The constants, the textures and the storage buffers of a dispatch: those of

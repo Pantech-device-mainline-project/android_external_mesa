@@ -31,6 +31,8 @@ fd3_context_destroy(struct pipe_context *pctx) in_dt
    fd_context_destroy(pctx);
 
    fd_bo_del(fd3_ctx->vsc_size_mem);
+   if (fd3_ctx->cs_shared_bo)
+      fd_bo_del(fd3_ctx->cs_shared_bo);
 
    fd_context_cleanup_common_vbos(&fd3_ctx->base);
 

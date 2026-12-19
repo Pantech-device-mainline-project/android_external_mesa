@@ -359,8 +359,10 @@ fd_init_shader_caps(struct fd_screen *screen)
          }
       } else if (is_a3xx(screen)) {
          /* global memory, their addresses in the constants */
-         if (i == MESA_SHADER_COMPUTE)
+         if (i == MESA_SHADER_COMPUTE) {
             caps->max_shader_buffers = 8;
+            caps->max_shader_images = 4;
+         }
       }
    }
 }
@@ -413,15 +415,15 @@ fd_init_compute_caps(struct fd_screen *screen)
    caps->max_variable_threads_per_block = compiler->max_variable_workgroup_size;
 
    if (is_a3xx(screen)) {
-      /* what was found to run: 256 invocations a workgroup, and the local
-       * memory of the SP for the shared variables
+      /* what was found to run: 256 invocations a workgroup; the shared
+       * variables past the local memory of the SP are in a buffer
        */
       caps->max_grid_size[0] = caps->max_grid_size[1] =
          caps->max_grid_size[2] = 65535;
       caps->max_threads_per_block = 256;
       caps->max_block_size[0] = caps->max_block_size[1] = 256;
       caps->max_block_size[2] = 64;
-      caps->max_local_size = 8192;
+      caps->max_local_size = 16384;
    }
 }
 
