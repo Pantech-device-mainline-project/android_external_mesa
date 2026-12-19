@@ -791,6 +791,16 @@ fd_gmem_render_tiles(struct fd_batch *batch)
    if (FD_DBG(SYSMEM))
       sysmem = true;
 
+   /* a3xx: bypassing GMEM, the RB writes depth and stencil in tiles of 4x4,
+    * which the buffers here are not: draw what uses them in GMEM.
+    */
+   if (is_a3xx(ctx->screen) && sysmem && pfb->zsbuf.texture &&
+       ((batch->gmem_reason & (FD_GMEM_DEPTH_ENABLED |
+                               FD_GMEM_STENCIL_ENABLED |
+                               FD_GMEM_CLEARS_DEPTH_STENCIL)) ||
+        (batch->cleared & (FD_BUFFER_DEPTH | FD_BUFFER_STENCIL))))
+      sysmem = false;
+
    /* Layered rendering always needs bypass. */
    for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
       struct pipe_surface *psurf = &pfb->cbufs[i];
