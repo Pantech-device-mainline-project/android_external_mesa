@@ -2974,7 +2974,7 @@ ir3_ra(struct ir3_shader_variant *v)
     * fewer fibers in flight. The long fragment shaders wait for the texture
     * unit, which is where the fibers in flight are worth the most.
     */
-   if (v->compiler->info->props.small_a5xx) {
+   if (v->compiler->info->props.small_a5xx || v->compiler->gen == 3) {
       ctx->full.size =
          MIN2(ctx->full.size, MAX2(ALIGN_POT(max_pressure.full, 4 * 2), 4 * 2));
       ctx->half.size =

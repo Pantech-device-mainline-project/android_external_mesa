@@ -417,7 +417,7 @@ ir3_optimize_loop(struct ir3_compiler *compiler,
        * it. The texture unit is what the long fragment shaders wait for, so
        * a sample taken once is worth more than the register it keeps.
        */
-      if (compiler->info->props.small_a5xx)
+      if (compiler->info->props.small_a5xx || compiler->gen == 3)
          progress |= OPT(s, nir_opt_licm, ir3_nir_licm_filter);
       progress |= OPT(s, nir_opt_remove_phis);
       progress |= OPT(s, nir_opt_undef);
