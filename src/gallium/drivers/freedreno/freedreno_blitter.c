@@ -440,6 +440,11 @@ fd_blit(struct pipe_context *pctx, const struct pipe_blit_info *blit_info)
          return true;
    }
 
+   /* not until we allow rendertargets to be buffers */
+   if (info.dst.resource->target == PIPE_BUFFER ||
+       info.src.resource->target == PIPE_BUFFER)
+      return false;
+
    if (!util_blitter_is_blit_supported(ctx->blitter, &info)) {
       DBG("blit unsupported %s -> %s",
           util_format_short_name(info.src.resource->format),
