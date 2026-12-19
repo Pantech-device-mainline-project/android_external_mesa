@@ -763,7 +763,7 @@ fd3_emit_state(struct fd_context *ctx, struct fd_ringbuffer *ring,
          ir3_emit_fs_consts(fp, ring, ctx);
    }
 
-   if (dirty & (FD_DIRTY_BLEND | FD_DIRTY_FRAMEBUFFER)) {
+   if (dirty & (FD_DIRTY_BLEND | FD_DIRTY_FRAMEBUFFER | FD_DIRTY_PROG)) {
       struct fd3_blend_stateobj *blend = fd3_blend_stateobj(ctx->blend);
       uint32_t i;
 
@@ -783,7 +783,14 @@ fd3_emit_state(struct fd_context *ctx, struct fd_ringbuffer *ring,
             control |= A3XX_RB_MRT_CONTROL_ROP_CODE(ROP_COPY);
          }
 
-         if (format == PIPE_FORMAT_NONE) {
+         /* what the shader does not write would get what is in r0 */
+         const bool written =
+            VALIDREG(ir3_find_output_regid(
+               fp, fp->color0_mrt ? FRAG_RESULT_COLOR : FRAG_RESULT_DATA0 + i)) ||
+            (i == 0 &&
+             VALIDREG(ir3_find_output_regid(fp, FRAG_RESULT_COLOR)));
+
+         if (format == PIPE_FORMAT_NONE || (!written && !emit->binning_pass)) {
             control =
                pkt_field_set(A3XX_RB_MRT_CONTROL_COMPONENT_ENABLE, control, 0);
          }
