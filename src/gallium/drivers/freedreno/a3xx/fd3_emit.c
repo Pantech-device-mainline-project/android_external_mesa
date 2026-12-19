@@ -28,10 +28,13 @@
 #define emit_const_user fd3_emit_const_user
 #define emit_const_bo   fd3_emit_const_bo
 #include "ir3_const.h"
+#include "fd3_nir.h"
 
 static const enum adreno_state_block sb[] = {
    [MESA_SHADER_VERTEX] = SB_VERT_SHADER,
    [MESA_SHADER_FRAGMENT] = SB_FRAG_SHADER,
+   /* a compute shader is in the place of the fragment shader */
+   [MESA_SHADER_COMPUTE] = SB_FRAG_SHADER,
 };
 
 /* regid:          base const register
@@ -842,6 +845,85 @@ fd3_emit_state(struct fd_context *ctx, struct fd_ringbuffer *ring,
 
    if (ctx->dirty_shader[MESA_SHADER_FRAGMENT] & FD_DIRTY_SHADER_TEX)
       emit_textures(ctx, ring, SB_FRAG_TEX, &ctx->tex[MESA_SHADER_FRAGMENT]);
+}
+
+/* The addresses and the sizes of the storage buffers, which the shader takes
+ * for global memory
+ */
+static void
+emit_ssbo_table(struct fd_context *ctx, struct fd_ringbuffer *ring,
+                const struct ir3_shader_variant *v) assert_dt
+{
+   const struct ir3_const_allocation *alloc =
+      &ir3_const_state(v)
+          ->allocs.consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET];
+   const struct fd_shaderbuf_stateobj *so = &ctx->shaderbuf[v->type];
+
+   if (!alloc->size_vec4 || alloc->offset_vec4 >= v->constlen)
+      return;
+
+   const uint32_t vec4 =
+      MIN2(alloc->size_vec4, v->constlen - alloc->offset_vec4);
+
+   OUT_PKT3(ring, CP_LOAD_STATE, 2 + vec4 * 4);
+   OUT_RING(ring, CP_LOAD_STATE_0_DST_OFF(alloc->offset_vec4 * 2) |
+                     CP_LOAD_STATE_0_STATE_SRC(SS_DIRECT) |
+                     CP_LOAD_STATE_0_STATE_BLOCK(sb[v->type]) |
+                     CP_LOAD_STATE_0_NUM_UNIT(vec4 * 2));
+   OUT_RING(ring, CP_LOAD_STATE_1_EXT_SRC_ADDR(0) |
+                     CP_LOAD_STATE_1_STATE_TYPE(ST_CONSTANTS));
+   for (uint32_t i = 0; i < vec4 * 4 / FD3_SSBO_DW; i++) {
+      const struct pipe_shader_buffer *buf =
+         i < PIPE_MAX_SHADER_BUFFERS && (so->enabled_mask & BITFIELD_BIT(i))
+            ? &so->sb[i] : NULL;
+
+      if (buf && buf->buffer) {
+         OUT_RELOC(ring, fd_resource(buf->buffer)->bo, buf->buffer_offset, 0,
+                   0);
+         OUT_RING(ring, buf->buffer_size);
+      } else {
+         OUT_RING(ring, 0);
+         OUT_RING(ring, 0);
+      }
+   }
+}
+
+/* The constants, the textures and the storage buffers of a dispatch: those of
+ * the fragment shader of the draws are gone with it
+ */
+void
+fd3_emit_cs_state(struct fd_context *ctx, struct fd_ringbuffer *ring,
+                  const struct ir3_shader_variant *v,
+                  const struct pipe_grid_info *info)
+{
+   const struct ir3_const_allocation *alloc =
+      &ir3_const_state(v)->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS];
+
+   ir3_emit_cs_consts(v, ring, ctx, info);
+   emit_ssbo_table(ctx, ring, v);
+
+   if (alloc->size_vec4 && alloc->offset_vec4 < v->constlen) {
+      const struct ir3_driver_params_cs params = {
+         .num_work_groups_x = info->grid[0],
+         .num_work_groups_y = info->grid[1],
+         .num_work_groups_z = info->grid[2],
+         .work_dim = 3,
+         .subgroup_size = v->info.subgroup_size,
+         .local_group_size_x = v->local_size[0],
+         .local_group_size_y = v->local_size[1],
+         .local_group_size_z = v->local_size[2],
+         .subgroup_id_shift = util_logbase2(v->info.subgroup_size),
+      };
+      STATIC_ASSERT(sizeof(params) % 16 == 0);
+
+      fd3_emit_const_user(ring, v, alloc->offset_vec4 * 4,
+                          MIN3(alloc->size_vec4,
+                               v->constlen - alloc->offset_vec4,
+                               sizeof(params) / 16) * 4,
+                          (const uint32_t *)&params);
+   }
+
+   emit_textures(ctx, ring, SB_FRAG_TEX, &ctx->tex[MESA_SHADER_COMPUTE]);
 }
 
 /* emit setup at begin of new cmdstream buffer (don't rely on previous

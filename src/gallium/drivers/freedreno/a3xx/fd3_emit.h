@@ -77,6 +77,11 @@ void fd3_emit_vertex_bufs(struct fd_ringbuffer *ring,
 void fd3_emit_state(struct fd_context *ctx, struct fd_ringbuffer *ring,
                     struct fd3_emit *emit) assert_dt;
 
+struct pipe_grid_info;
+void fd3_emit_cs_state(struct fd_context *ctx, struct fd_ringbuffer *ring,
+                       const struct ir3_shader_variant *v,
+                       const struct pipe_grid_info *info) assert_dt;
+
 void fd3_emit_restore(struct fd_batch *batch,
                       struct fd_ringbuffer *ring) assert_dt;
 

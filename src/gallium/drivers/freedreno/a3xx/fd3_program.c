@@ -73,8 +73,8 @@ emit_shader(struct fd_ringbuffer *ring, const struct ir3_shader_variant *so)
 }
 
 /* All stages share the screen's pvtmem buffer and its configuration. */
-static void
-emit_pvtmem(struct fd_context *ctx, struct fd_ringbuffer *ring,
+void
+fd3_emit_pvtmem(struct fd_context *ctx, struct fd_ringbuffer *ring,
             const struct ir3_shader_variant *so, uint32_t param_reg) assert_dt
 {
    struct fd_screen *screen = ctx->screen;
@@ -300,7 +300,7 @@ fd3_program_emit(struct fd_context *ctx, struct fd_ringbuffer *ring,
                      A3XX_SP_VS_OBJ_OFFSET_REG_SHADEROBJOFFSET(0));
    OUT_RELOC(ring, vp->bo, 0, 0, 0); /* SP_VS_OBJ_START_REG */
 
-   emit_pvtmem(ctx, ring, vp, REG_A3XX_SP_VS_PVT_MEM_PARAM);
+   fd3_emit_pvtmem(ctx, ring, vp, REG_A3XX_SP_VS_PVT_MEM_PARAM);
 
    if (emit->binning_pass) {
       OUT_PKT0(ring, REG_A3XX_SP_FS_LENGTH_REG, 1);
@@ -341,7 +341,7 @@ fd3_program_emit(struct fd_context *ctx, struct fd_ringbuffer *ring,
                         A3XX_SP_FS_OBJ_OFFSET_REG_SHADEROBJOFFSET(fsoff));
       OUT_RELOC(ring, fp->bo, 0, 0, 0); /* SP_FS_OBJ_START_REG */
 
-      emit_pvtmem(ctx, ring, fp, REG_A3XX_SP_FS_PVT_MEM_PARAM);
+      fd3_emit_pvtmem(ctx, ring, fp, REG_A3XX_SP_FS_PVT_MEM_PARAM);
    }
 
    OUT_PKT0(ring, REG_A3XX_SP_FS_OUTPUT_REG, 1);

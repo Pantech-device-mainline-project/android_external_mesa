@@ -21,6 +21,7 @@
 #include "freedreno_context.h"
 #include "freedreno_util.h"
 
+#include "a3xx/fd3_nir.h"
 #include "ir3/ir3_cache.h"
 #include "ir3/ir3_compiler.h"
 #include "ir3/ir3_descriptor.h"
@@ -286,14 +287,33 @@ ir3_shader_state_create_from_nir(struct fd_context *ctx, nir_shader *nir,
       }
    }
 
+   struct ir3_shader_options options = {
+      /* TODO: force to single on a6xx with legacy
+       * ballot extension that uses 64-bit masks
+       */
+      .api_wavesize = api_wavesize,
+      .real_wavesize = real_wavesize,
+   };
+
+   if (ctx->screen->gen == 3 && nir->info.num_ssbos) {
+      /* the addresses and the sizes of the storage buffers */
+      ir3_const_alloc(&options.const_allocs,
+                      IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET,
+                      DIV_ROUND_UP(nir->info.num_ssbos * FD3_SSBO_DW, 4), 1);
+      NIR_PASS(_, nir, fd3_nir_lower_ssbos,
+               options.const_allocs
+                  .consts[IR3_CONST_ALLOC_DYN_DESCRIPTOR_OFFSET]
+                  .offset_vec4);
+      nir->info.num_ssbos = 0;
+   }
+
+   if (ctx->screen->gen == 3 && nir->info.stage == MESA_SHADER_COMPUTE) {
+      NIR_PASS(_, nir, nir_lower_compute_system_values, NULL);
+      NIR_PASS(_, nir, fd3_nir_fold_workgroup);
+   }
+
    struct ir3_shader *shader =
-      ir3_shader_from_nir(ctx->screen->compiler, nir, &(struct ir3_shader_options){
-                              /* TODO: force to single on a6xx with legacy
-                               * ballot extension that uses 64-bit masks
-                               */
-                              .api_wavesize = api_wavesize,
-                              .real_wavesize = real_wavesize,
-                          });
+      ir3_shader_from_nir(ctx->screen->compiler, nir, &options);
 
    if (is_compute)
       shader->cs.req_local_mem = req_local_mem;
