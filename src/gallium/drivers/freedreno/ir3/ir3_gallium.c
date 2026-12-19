@@ -273,6 +273,12 @@ ir3_shader_state_create_from_nir(struct fd_context *ctx, nir_shader *nir,
    enum ir3_wavesize_option api_wavesize = IR3_SINGLE_OR_DOUBLE;
    enum ir3_wavesize_option real_wavesize = IR3_SINGLE_OR_DOUBLE;
 
+   /* the blob of a3xx has all the compute shaders of the smaller one: with
+    * the doubled one, those with barriers get half the registers and spill
+    */
+   if (ctx->screen->gen == 3 && is_compute)
+      real_wavesize = IR3_SINGLE_ONLY;
+
    if (ctx->screen->gen >= 6) {
       if (!ctx->screen->info->props.supports_double_threadsize) {
          api_wavesize = IR3_SINGLE_ONLY;
