@@ -33,6 +33,9 @@ add_sat(uint32_t a, int32_t b)
    return (uint32_t)ret;
 }
 
+/* What CP_DRAW_INDX has room for */
+#define MAX_INSTANCES 256
+
 static void
 draw_impl(struct fd_context *ctx, struct fd_ringbuffer *ring,
           struct fd3_emit *emit, unsigned index_offset) assert_dt
@@ -42,25 +45,8 @@ draw_impl(struct fd_context *ctx, struct fd_ringbuffer *ring,
 
    fd3_emit_state(ctx, ring, emit);
 
-   if ((ctx->dirty_shader[MESA_SHADER_VERTEX] & FD_DIRTY_SHADER_PROG) ||
-       (emit->dirty & (FD_DIRTY_VTXBUF | FD_DIRTY_VTXSTATE)))
-      fd3_emit_vertex_bufs(ring, emit);
-
    OUT_PKT0(ring, REG_A3XX_PC_VERTEX_REUSE_BLOCK_CNTL, 1);
    OUT_RING(ring, 0x0000000b); /* PC_VERTEX_REUSE_BLOCK_CNTL */
-
-   OUT_PKT0(ring, REG_A3XX_VFD_INDEX_MIN, 4);
-   OUT_RING(ring, info->index_bounds_valid
-                     ? add_sat(info->min_index,
-                               info->index_size ? emit->draw->index_bias : 0)
-                     : 0); /* VFD_INDEX_MIN */
-   OUT_RING(ring, info->index_bounds_valid
-                     ? add_sat(info->max_index,
-                               info->index_size ? emit->draw->index_bias : 0)
-                     : ~0);              /* VFD_INDEX_MAX */
-   OUT_RING(ring, info->start_instance); /* VFD_INSTANCEID_OFFSET */
-   OUT_RING(ring, info->index_size ? emit->draw->index_bias
-                                   : emit->draw->start); /* VFD_INDEX_OFFSET */
 
    OUT_PKT0(ring, REG_A3XX_PC_RESTART_INDEX, 1);
    OUT_RING(ring, info->primitive_restart ? /* PC_RESTART_INDEX */
@@ -72,9 +58,71 @@ draw_impl(struct fd_context *ctx, struct fd_ringbuffer *ring,
        fd3_emit_get_vp(emit)->writes_psize && (info->mode == MESA_PRIM_POINTS))
       primtype = DI_PT_POINTLIST_PSIZE;
 
-   fd_draw_emit(ctx->batch, ring, primtype,
-                emit->binning_pass ? IGNORE_VISIBILITY : USE_VISIBILITY, info,
-                emit->draw, index_offset);
+   struct fd3_context *fd3_ctx = fd3_context(ctx);
+   const struct fd_vertex_stateobj *vtx = emit->vtx->vtx;
+   const enum pc_di_vis_cull_mode vismode =
+      emit->binning_pass ? IGNORE_VISIBILITY : USE_VISIBILITY;
+   const uint32_t instances = MAX2(info->instance_count, 1);
+   bool bufs = (ctx->dirty_shader[MESA_SHADER_VERTEX] & FD_DIRTY_SHADER_PROG) ||
+               (emit->dirty & (FD_DIRTY_VTXBUF | FD_DIRTY_VTXSTATE)) ||
+               fd3_ctx->moved_fetch[emit->binning_pass];
+   /* The packet has 8 bits for the instances: the draws of more are split
+    * where the instanced attributes of all the divisors begin a new one.
+    */
+   uint32_t part = MAX_INSTANCES, step = 1;
+
+   for (unsigned i = 0; i < vtx->num_elements; i++) {
+      const uint32_t div = vtx->pipe[i].instance_divisor;
+
+      if (div > 1 && step <= MAX_INSTANCES) {
+         uint32_t a = step, b = div;
+
+         while (b) {
+            const uint32_t r = a % b;
+            a = b;
+            b = r;
+         }
+         step = step / a * div;
+      }
+   }
+   if (step <= MAX_INSTANCES)
+      part -= part % step;
+
+   for (uint32_t done = 0, n; done < instances; done += n) {
+      n = MIN2(instances - done, part);
+
+      emit->first_instance = done;
+      if (bufs || done)
+         fd3_emit_vertex_bufs(ring, emit);
+
+      OUT_PKT0(ring, REG_A3XX_VFD_INDEX_MIN, 4);
+      OUT_RING(ring, info->index_bounds_valid
+                        ? add_sat(info->min_index,
+                                  info->index_size ? emit->draw->index_bias : 0)
+                        : 0); /* VFD_INDEX_MIN */
+      OUT_RING(ring, info->index_bounds_valid
+                        ? add_sat(info->max_index,
+                                  info->index_size ? emit->draw->index_bias : 0)
+                        : ~0);                     /* VFD_INDEX_MAX */
+      OUT_RING(ring, info->start_instance + done); /* VFD_INSTANCEID_OFFSET */
+      OUT_RING(ring, info->index_size ? emit->draw->index_bias
+                                      : emit->draw->start); /* VFD_INDEX_OFFSET */
+
+      if (info->index_size) {
+         fd_draw(ctx->batch, ring, primtype, vismode, DI_SRC_SEL_DMA,
+                 emit->draw->count, n - 1, size2indextype(info->index_size),
+                 info->index_size * emit->draw->count,
+                 index_offset + emit->draw->start * info->index_size,
+                 info->index.resource);
+      } else {
+         fd_draw(ctx->batch, ring, primtype, vismode, DI_SRC_SEL_AUTO_INDEX,
+                 emit->draw->count, n - 1, INDEX_SIZE_IGN, 0, 0, NULL);
+      }
+   }
+
+   /* the next draw has to write them where they begin */
+   fd3_ctx->moved_fetch[emit->binning_pass] =
+      info->start_instance || instances > part;
 }
 
 static bool

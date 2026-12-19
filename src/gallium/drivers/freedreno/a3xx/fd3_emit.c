@@ -417,6 +417,15 @@ fd3_emit_vertex_bufs(struct fd_ringbuffer *ring, struct fd3_emit *emit)
 
          assert(fmt != VFMT_NONE);
 
+         /* The VFD counts the instances from zero in each draw, whatever
+          * VFD_INSTANCEID_OFFSET is.
+          */
+         if (elem->instance_divisor && emit->info) {
+            off += (emit->info->start_instance +
+                    emit->first_instance / elem->instance_divisor) *
+                   elem->src_stride;
+         }
+
          OUT_PKT0(ring, REG_A3XX_VFD_FETCH(j), 2);
          OUT_RING(ring, A3XX_VFD_FETCH_INSTR_0_FETCHSIZE(fs - 1) |
                            A3XX_VFD_FETCH_INSTR_0_BUFSTRIDE(elem->src_stride) |

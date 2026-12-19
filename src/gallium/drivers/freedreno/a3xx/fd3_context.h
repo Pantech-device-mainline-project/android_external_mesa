@@ -18,6 +18,11 @@
 struct fd3_context {
    struct fd_context base;
 
+   /* The draw before left the instanced attributes past where they begin:
+    * of the draws and of those of the binning pass
+    */
+   bool moved_fetch[2];
+
    /* This only needs to be 4 * num_of_pipes bytes (ie. 32 bytes).  We
     * could combine it with another allocation.
     */

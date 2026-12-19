@@ -33,6 +33,8 @@ struct fd3_emit {
    const struct pipe_draw_indirect_info *indirect;
 	const struct pipe_draw_start_count_bias *draw;
    bool binning_pass;
+   /* the first of the instances of this part of the draw */
+   uint32_t first_instance;
    struct ir3_cache_key key;
    enum fd_dirty_3d_state dirty;
 
