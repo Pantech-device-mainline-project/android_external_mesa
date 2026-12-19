@@ -757,6 +757,35 @@ fd3_emit_sysmem_prep(struct fd_batch *batch) assert_dt
 
    emit_mrt(ring, pfb->nr_cbufs, pfb->cbufs, NULL, 0, true);
 
+   /* Bypassing GMEM, the depth and stencil bases are addresses in memory,
+    * where those of the last tiles would be taken for some.
+    */
+   OUT_PKT0(ring, REG_A3XX_RB_DEPTH_INFO, 2);
+   if (pfb->zsbuf.texture) {
+      struct fd_resource *rsc = fd_resource(pfb->zsbuf.texture);
+      unsigned level = pfb->zsbuf.level;
+      unsigned layer = pfb->zsbuf.first_layer;
+
+      OUT_RELOC(ring, rsc->bo, fd_resource_offset(rsc, level, layer),
+                A3XX_RB_DEPTH_INFO_DEPTH_FORMAT(
+                   fd_pipe2depth(pfb->zsbuf.format)), -1);
+      OUT_RING(ring, A3XX_RB_DEPTH_PITCH(fd_resource_pitch(rsc, level)));
+
+      OUT_PKT0(ring, REG_A3XX_RB_STENCIL_INFO, 2);
+      if (rsc->stencil) {
+         OUT_RELOC(ring, rsc->stencil->bo,
+                   fd_resource_offset(rsc->stencil, level, layer), 0, -1);
+         OUT_RING(ring,
+                  A3XX_RB_STENCIL_PITCH(fd_resource_pitch(rsc->stencil, level)));
+      } else {
+         OUT_RING(ring, 0);
+         OUT_RING(ring, 0);
+      }
+   } else {
+      OUT_RING(ring, 0);
+      OUT_RING(ring, 0);
+   }
+
    /* setup scissor/offset for current tile: */
    OUT_PKT0(ring, REG_A3XX_RB_WINDOW_OFFSET, 1);
    OUT_RING(ring, A3XX_RB_WINDOW_OFFSET_X(0) | A3XX_RB_WINDOW_OFFSET_Y(0));
