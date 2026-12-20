@@ -79,10 +79,9 @@ fd3_launch_grid(struct fd_context *ctx,
    if (!v)
       return;
 
-   if (info->indirect) {
-      mesa_loge_once("a3xx: no indirect dispatch yet");
-      return;
-   }
+   /* the indirect groups are read back in fd_launch_grid() */
+   assert(!info->indirect);
+
 
    const struct ir3_info *si = &v->info;
    const uint16_t *local = v->local_size;

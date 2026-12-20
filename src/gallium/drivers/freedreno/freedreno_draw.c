@@ -331,9 +331,11 @@ fd_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
 
    /* for debugging problems with indirect draw, it is convenient
     * to be able to emulate it, to determine if game is feeding us
-    * bogus data:
+    * bogus data.  a3xx has no indirect draw at all, which GLES 3.1
+    * wants: read the parameters back on the CPU there too.
     */
-   if (indirect && indirect->buffer && FD_DBG(NOINDR)) {
+   if (indirect && indirect->buffer &&
+       (FD_DBG(NOINDR) || !pctx->screen->caps.draw_indirect)) {
       /* num_draws is only applicable for direct draws: */
       assert(num_draws == 1);
       util_draw_indirect(pctx, info, drawid_offset, indirect);
@@ -609,6 +611,18 @@ fd_launch_grid(struct pipe_context *pctx,
 
    if (!fd_render_condition_check(pctx))
       return;
+
+   /* a3xx has no indirect dispatch: read the groups back on the CPU */
+   struct pipe_grid_info direct;
+   if (info->indirect && ctx->screen->gen == 3) {
+      direct = *info;
+      pipe_buffer_read(pctx, info->indirect, info->indirect_offset,
+                       sizeof(direct.grid), direct.grid);
+      direct.indirect = NULL;
+      if (!direct.grid[0] || !direct.grid[1] || !direct.grid[2])
+         return;
+      info = &direct;
+   }
 
    batch = fd_context_batch_nondraw(ctx);
    fd_batch_reference(&save_batch, ctx->batch);
