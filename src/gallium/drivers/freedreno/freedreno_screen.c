@@ -359,7 +359,7 @@ fd_init_shader_caps(struct fd_screen *screen)
          }
       } else if (is_a3xx(screen)) {
          /* global memory, their addresses in the constants */
-         if (i == MESA_SHADER_COMPUTE) {
+         if (i == MESA_SHADER_COMPUTE || i == MESA_SHADER_FRAGMENT) {
             caps->max_shader_buffers = 8;
             caps->max_shader_images = 4;
          }
@@ -514,8 +514,13 @@ fd_init_screen_caps(struct fd_screen *screen)
    caps->fragment_shader_depth = !is_a2xx(screen);
 
    caps->texture_multisample =
-   caps->image_store_formatted =
    caps->image_load_formatted = is_a5xx(screen) || is_a6xx(screen);
+
+   /* a3xx packs the texels of its storage images in the shader, which
+    * takes the format of the image from its layout qualifier
+    */
+   caps->image_store_formatted =
+      is_a3xx(screen) || is_a5xx(screen) || is_a6xx(screen);
 
    caps->fake_sw_msaa = !caps->texture_multisample;
 

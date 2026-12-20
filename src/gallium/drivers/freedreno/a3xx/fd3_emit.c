@@ -511,6 +511,9 @@ fd3_emit_vertex_bufs(struct fd_ringbuffer *ring, struct fd3_emit *emit)
                A3XX_VFD_VS_THREADING_THRESHOLD_REGID_VTXCNT(vtxcnt_regid));
 }
 
+static void emit_ssbo_table(struct fd_context *ctx, struct fd_ringbuffer *ring,
+                            const struct ir3_shader_variant *v) assert_dt;
+
 void
 fd3_emit_state(struct fd_context *ctx, struct fd_ringbuffer *ring,
                struct fd3_emit *emit)
@@ -765,8 +768,10 @@ fd3_emit_state(struct fd_context *ctx, struct fd_ringbuffer *ring,
 
    if (!emit->skip_consts) {
       ir3_emit_vs_consts(vp, ring, ctx, emit->info, emit->indirect, emit->draw);
-      if (!emit->binning_pass)
+      if (!emit->binning_pass) {
          ir3_emit_fs_consts(fp, ring, ctx);
+         emit_ssbo_table(ctx, ring, fp);
+      }
    }
 
    if (dirty & (FD_DIRTY_BLEND | FD_DIRTY_FRAMEBUFFER | FD_DIRTY_PROG)) {
