@@ -69,6 +69,12 @@ static struct fd3_format formats[PIPE_FORMAT_COUNT] = {
 
    _T(S8_UINT,    8_UINT,  R8_UNORM, WZYX),
 
+   /* Stencil texturing: the stencil of Z24S8 is the top byte of the texel,
+    * that of Z32F_S8X24 a separate S8 resource
+    */
+   _T(X24S8_UINT,     8_8_8_8_UINT, NONE, WZYX),
+   _T(X32_S8X24_UINT, 8_UINT,       NONE, WZYX),
+
    /* 16-bit */
    VT(R16_UNORM,   16_UNORM, NONE,     WZYX),
    VT(R16_SNORM,   16_SNORM, NONE,     WZYX),
@@ -350,6 +356,11 @@ fd3_tex_swiz(enum pipe_format format, unsigned swizzle_r, unsigned swizzle_g,
              unsigned swizzle_b, unsigned swizzle_a)
 {
    const struct util_format_description *desc = util_format_description(format);
+   static const unsigned char stencil_top_byte[4] = {
+      PIPE_SWIZZLE_W, PIPE_SWIZZLE_0, PIPE_SWIZZLE_0, PIPE_SWIZZLE_1,
+   };
+   const unsigned char *fmt_swiz =
+      format == PIPE_FORMAT_X24S8_UINT ? stencil_top_byte : desc->swizzle;
    unsigned char swiz[4] = {
       swizzle_r,
       swizzle_g,
@@ -357,7 +368,7 @@ fd3_tex_swiz(enum pipe_format format, unsigned swizzle_r, unsigned swizzle_g,
       swizzle_a,
    }, rswiz[4];
 
-   util_format_compose_swizzles(desc->swizzle, swiz, rswiz);
+   util_format_compose_swizzles(fmt_swiz, swiz, rswiz);
 
    return A3XX_TEX_CONST_0_SWIZ_X(tex_swiz(rswiz[0])) |
           A3XX_TEX_CONST_0_SWIZ_Y(tex_swiz(rswiz[1])) |

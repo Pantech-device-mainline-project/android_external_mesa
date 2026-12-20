@@ -138,6 +138,10 @@ fd3_sampler_view_create(struct pipe_context *pctx, struct pipe_resource *prsc,
    if (!so)
       return NULL;
 
+   /* the stencil of Z32F_S8X24 is in a resource of its own */
+   if (cso->format == PIPE_FORMAT_X32_S8X24_UINT)
+      rsc = rsc->stencil;
+
    so->base = *cso;
    pipe_reference(NULL, &prsc->reference);
    so->base.texture = prsc;

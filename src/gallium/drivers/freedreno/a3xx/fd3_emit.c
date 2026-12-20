@@ -221,6 +221,9 @@ emit_textures(struct fd_context *ctx, struct fd_ringbuffer *ring,
             tex->textures[i] ? fd3_pipe_sampler_view(tex->textures[i])
                              : &dummy_view;
          struct fd_resource *rsc = fd_resource(view->base.texture);
+         /* the stencil of Z32F_S8X24 is in a resource of its own */
+         if (rsc && view->base.format == PIPE_FORMAT_X32_S8X24_UINT)
+            rsc = rsc->stencil;
          if (rsc && view->base.target == PIPE_BUFFER) {
             OUT_RELOC(ring, rsc->bo, view->base.u.buf.offset, 0, 0);
             j = 1;
