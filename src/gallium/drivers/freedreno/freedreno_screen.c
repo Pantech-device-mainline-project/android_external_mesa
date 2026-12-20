@@ -629,7 +629,7 @@ fd_init_screen_caps(struct fd_screen *screen)
    caps->draw_indirect = is_a4xx(screen) || is_a5xx(screen) || is_a6xx(screen);
 
    caps->framebuffer_no_attachment =
-      is_a4xx(screen) || is_a5xx(screen) || is_a6xx(screen);
+      is_a3xx(screen) || is_a4xx(screen) || is_a5xx(screen) || is_a6xx(screen);
 
    /* name is confusing, but this turns on std430 packing */
    caps->load_constbuf = is_ir3(screen);

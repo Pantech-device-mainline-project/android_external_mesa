@@ -56,6 +56,10 @@ fd3_screen_is_format_supported(struct pipe_screen *pscreen,
          retval |= usage & PIPE_BIND_BLENDABLE;
    }
 
+   /* For ARB_framebuffer_no_attachments: */
+   if ((usage & PIPE_BIND_RENDER_TARGET) && (format == PIPE_FORMAT_NONE))
+      retval |= usage & PIPE_BIND_RENDER_TARGET;
+
    if ((usage & PIPE_BIND_DEPTH_STENCIL) &&
        (fd_pipe2depth(format) != (enum adreno_rb_depth_format) ~0) &&
        (fd3_pipe2tex(format) != TFMT_NONE)) {
