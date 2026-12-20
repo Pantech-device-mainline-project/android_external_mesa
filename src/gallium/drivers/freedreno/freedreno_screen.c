@@ -591,7 +591,7 @@ fd_init_screen_caps(struct fd_screen *screen)
       caps->essl_feature_level = 320;
    } else if (is_a3xx(screen)) {
       caps->glsl_feature_level = 140;
-      caps->essl_feature_level = 300;
+      caps->essl_feature_level = 310;
    } else { /* a2xx */
       caps->glsl_feature_level = 120;
       caps->essl_feature_level = 100;
