@@ -13,6 +13,7 @@
 #include "freedreno_resource.h"
 
 #include "fd3_compute.h"
+#include "fd3_nir.h"
 #include "fd3_context.h"
 #include "fd3_emit.h"
 #include "fd3_program.h"
@@ -82,6 +83,7 @@ fd3_launch_grid(struct fd_context *ctx,
    /* the indirect groups are read back in fd_launch_grid() */
    assert(!info->indirect);
 
+   const bool shared_atomics = fd3_nir_has_shared_atomics(shader->nir);
 
    const struct ir3_info *si = &v->info;
    const uint16_t *local = v->local_size;
@@ -166,7 +168,9 @@ fd3_launch_grid(struct fd_context *ctx,
                            v, SYSTEM_VALUE_LOCAL_INVOCATION_ID)));
    OUT_RING(ring, A3XX_HLSQ_CL_CONTROL_1_REG_UNK0CONSTID(unused0) |
                      A3XX_HLSQ_CL_CONTROL_1_REG_WORKGROUPSIZECONSTID(
-                        local_group_size));
+                        local_group_size) |
+                     COND(shared_atomics,
+                          A3XX_HLSQ_CL_CONTROL_1_REG_LOCALATOMICS));
 
    OUT_PKT0(ring, REG_A3XX_HLSQ_CL_KERNEL_CONST_REG, 4);
    OUT_RING(ring, A3XX_HLSQ_CL_KERNEL_CONST_REG_UNK0CONSTID(unused1) |
@@ -186,6 +190,7 @@ fd3_launch_grid(struct fd_context *ctx,
                A3XX_SP_FS_CTRL_REG0_HALFREGFOOTPRINT(si->max_half_reg + 1) |
                A3XX_SP_FS_CTRL_REG0_FULLREGFOOTPRINT(si->max_reg + 1) |
                A3XX_SP_FS_CTRL_REG0_THREADSIZE(thrsz) |
+               COND(shared_atomics, A3XX_SP_FS_CTRL_REG0_SUPERTHREADMODE) |
                A3XX_SP_FS_CTRL_REG0_COMPUTEMODE |
                A3XX_SP_FS_CTRL_REG0_LENGTH(instrlen));
    OUT_RING(ring, A3XX_SP_FS_CTRL_REG1_CONSTLENGTH(constlen) |

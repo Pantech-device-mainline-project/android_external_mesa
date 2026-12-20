@@ -613,3 +613,26 @@ fd3_nir_lower_gather(nir_shader *nir)
    return nir_shader_tex_pass(nir, lower_gather, nir_metadata_control_flow,
                               NULL);
 }
+
+/* Whether the shared memory has atomics, which want the local atomics of the
+ * dispatch: same as dr_a3xx_nir_has_shared_atomics() of doraji
+ */
+bool
+fd3_nir_has_shared_atomics(nir_shader *nir)
+{
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            const nir_intrinsic_op op =
+               nir_instr_as_intrinsic(instr)->intrinsic;
+            if (op == nir_intrinsic_shared_atomic ||
+                op == nir_intrinsic_shared_atomic_swap)
+               return true;
+         }
+      }
+   }
+
+   return false;
+}
