@@ -49,5 +49,6 @@ bool fd3_nir_needs_big_shared(struct nir_shader *nir);
 bool fd3_nir_lower_big_shared(struct nir_shader *nir, uint32_t table_vec4);
 bool fd3_nir_lower_ssbos(struct nir_shader *nir, uint32_t table_vec4);
 bool fd3_nir_fold_workgroup(struct nir_shader *nir);
+bool fd3_nir_lower_gather(struct nir_shader *nir);
 
 #endif /* FD3_NIR_H_ */

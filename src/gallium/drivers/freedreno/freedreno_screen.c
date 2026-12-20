@@ -609,8 +609,10 @@ fd_init_screen_caps(struct fd_screen *screen)
       caps->linear_image_base_address_alignment = 64;
    }
 
+   /* a3xx samples the four texels in the shader, see fd3_nir_lower_gather() */
    caps->max_texture_gather_components =
-      is_a4xx(screen) || is_a5xx(screen) || is_a6xx(screen) ? 4 : 0;
+      is_a3xx(screen) || is_a4xx(screen) || is_a5xx(screen) ||
+      is_a6xx(screen) ? 4 : 0;
 
    /* TODO if we need this, do it in nir/ir3 backend to avoid breaking
     * precompile: */

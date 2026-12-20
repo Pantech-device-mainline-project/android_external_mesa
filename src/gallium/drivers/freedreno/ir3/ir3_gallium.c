@@ -334,6 +334,10 @@ ir3_shader_state_create_from_nir(struct fd_context *ctx, nir_shader *nir,
       }
    }
 
+   /* a3xx has no gather */
+   if (ctx->screen->gen == 3)
+      NIR_PASS(_, nir, fd3_nir_lower_gather);
+
    if (ctx->screen->gen == 3 && nir->info.stage == MESA_SHADER_COMPUTE) {
       NIR_PASS(_, nir, nir_lower_compute_system_values, NULL);
       NIR_PASS(_, nir, fd3_nir_fold_workgroup);
